@@ -1,8 +1,10 @@
 import logging
 from typing import Any, Literal
 
+import openai
 from langchain_openai import ChatOpenAI
-from pydantic import BaseModel, Field
+from openai.types import CompletionUsage
+from pydantic import BaseModel, Field, ValidationError
 
 from app.config import config
 from app.core.litellm_client import create_litellm_chat_model, model_base_name
@@ -153,6 +155,10 @@ async def find_duplicates_structured(
 
     Returns:
         Structured deduplication result with guaranteed JSON format
+
+    Raises:
+        ValueError: If the reply could not be parsed into a DeduplicationResult (cut off at max
+            tokens, blocked by the content filter, or not the schema's JSON).
     """
 
     # Build context section
@@ -229,7 +235,28 @@ Return a JSON object with the following structure:
 Analyze systematically: group similar findings, examine each vulnerability against the smart contract context above, compare affected functions, code sections and root causes, and rank quality within duplicate groups. Be conservative - only mark findings as duplicates if you're confident they describe the same underlying security vulnerability in the same function and code section.
 """  # noqa: S608  an LLM prompt, not a SQL query
 
-    response = await model_with_structured_output.ainvoke(prompt)
+    # With json_schema, langchain-openai has the OpenAI SDK parse the reply inside the call, so a
+    # reply that does not parse raises here instead of arriving as `parsing_error`.
+    try:
+        response = await model_with_structured_output.ainvoke(prompt)
+    except (openai.LengthFinishReasonError, openai.ContentFilterFinishReasonError) as e:
+        completion = e.completion
+        if completion is None:
+            raise ValueError(f"Failed to parse the deduplication response: {e}") from e
+        _log_sdk_usage(completion.usage)
+        choice = completion.choices[0] if completion.choices else None
+        finish_reason = choice.finish_reason if choice else None
+        _log_raw_reply(choice.message.content if choice else None)
+        raise ValueError(
+            f"Failed to parse the deduplication response (finish_reason={finish_reason}): {e}"
+        ) from e
+    except ValidationError as e:
+        # The SDK raises this only after a complete reply, and its JSON error keeps the raw text.
+        raw_text = next((err["input"] for err in e.errors() if isinstance(err["input"], str)), None)
+        _log_raw_reply(raw_text)
+        raise ValueError(
+            f"Failed to parse the deduplication response (finish_reason=stop): {e}"
+        ) from e
 
     raw = response.get("raw")
     parsed = response.get("parsed")
@@ -251,3 +278,35 @@ Analyze systematically: group similar findings, examine each vulnerability again
         raise ValueError(f"Failed to parse the deduplication response: {parsing_error}")
 
     return parsed
+
+
+# A cut-off reply can be up to DEDUPLICATION_MAX_TOKENS long; the log keeps its beginning.
+_RAW_REPLY_LOG_CHARS = 4000
+
+
+def _log_sdk_usage(usage: CompletionUsage | None) -> None:
+    """Log the token usage the OpenAI SDK reports on a reply it refused to parse."""
+    if usage is None:
+        logger.warning("Deduplication: no usage on the unparsed response")
+        return
+    logger.info(
+        "Deduplication token usage: input=%s, output=%s, total=%s, output_details=%s",
+        usage.prompt_tokens,
+        usage.completion_tokens,
+        usage.total_tokens,
+        usage.completion_tokens_details,
+    )
+
+
+def _log_raw_reply(content: str | None) -> None:
+    """Log the start of a deduplication reply that could not be parsed."""
+    if content is None:
+        logger.error("Deduplication: the unparsed response has no text content")
+        return
+    shown = content[:_RAW_REPLY_LOG_CHARS]
+    logger.error(
+        "Deduplication: unparsed response (%s chars%s): %s",
+        len(content),
+        f", first {len(shown)} shown" if len(shown) < len(content) else "",
+        shown,
+    )
