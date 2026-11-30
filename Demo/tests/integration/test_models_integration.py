@@ -167,27 +167,25 @@ class TestLiteLLMClient:
 
             assert mock_chat_openai.call_args.kwargs["reasoning_effort"] == "low"
 
-    @pytest.mark.parametrize(
-        ("factory", "schema_name", "method"),
-        [
-            ("create_structured_evaluation_model", "EvaluationResult", "function_calling"),
-            ("create_structured_deduplication_model", "DeduplicationResult", "json_schema"),
-        ],
-    )
-    def test_structured_output_method(self, factory, schema_name, method):
-        """Each stage requests its schema with the method the live tests validate."""
-        import app.core.deduplication_model as deduplication_model
-        import app.core.evaluation_model as evaluation_model
+    def test_deduplication_structured_output_method(self):
+        """Deduplication requests its schema as json_schema, which the live tests validate."""
+        from app.core.deduplication_model import create_structured_deduplication_model
 
-        module = (
-            evaluation_model
-            if factory == "create_structured_evaluation_model"
-            else deduplication_model
-        )
         model = Mock()
 
-        getattr(module, factory)(model)
+        create_structured_deduplication_model(model)
 
         args, kwargs = model.with_structured_output.call_args
-        assert args[0].__name__ == schema_name
-        assert kwargs["method"] == method
+        assert args[0].__name__ == "DeduplicationResult"
+        assert kwargs["method"] == "json_schema"
+
+    def test_evaluation_offers_tool_without_forcing_it(self):
+        """Evaluation offers the EvaluationResult tool with tool_choice="auto", never forced."""
+        from app.core.evaluation_model import EvaluationResult, create_structured_evaluation_model
+
+        model = Mock()
+
+        create_structured_evaluation_model(model)
+
+        model.bind_tools.assert_called_once_with([EvaluationResult], tool_choice="auto")
+        model.with_structured_output.assert_not_called()

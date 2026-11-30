@@ -1,6 +1,9 @@
 import logging
-from typing import Any, Literal
+from typing import Any
 
+from langchain_core.messages import AIMessage
+from langchain_core.output_parsers.openai_tools import PydanticToolsParser
+from langchain_core.runnables import Runnable, RunnableLambda
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
@@ -46,10 +49,14 @@ def get_evaluation_config() -> dict[str, Any]:
 # override (extended thinking).
 _TEMPERATURE_INCOMPATIBLE_PREFIXES = ("claude-opus-4", "claude-opus-5")
 
-# How the evaluation schema is requested through LiteLLM. A forced, non-strict tool call is what
-# Claude used before the proxy; OpenAI's strict json_schema would need LiteLLM to translate
-# every schema keyword for Anthropic. tests/live/test_litellm_structured_output.py checks both.
-STRUCTURED_OUTPUT_METHOD: Literal["function_calling", "json_schema"] = "function_calling"
+# The evaluation arrives as a call to this tool, which the model may choose not to make:
+# claude-opus-5 does not accept a forced tool choice, and the LiteLLM deployment does not allow
+# its structured outputs (json_schema), so the tool is offered with tool_choice="auto" and the
+# prompt asks for exactly one call. tests/live/test_litellm_structured_output.py checks it.
+EVALUATION_TOOL_NAME = EvaluationResult.__name__
+
+# How much of a plain-text reply, given instead of the tool call, the parsing error quotes.
+_TEXT_REPLY_EXCERPT_CHARS = 500
 
 
 def create_evaluation_model(
@@ -103,25 +110,44 @@ def create_evaluation_model(
     )
 
 
-def create_structured_evaluation_model(model: ChatOpenAI | None = None) -> Any:
+def create_structured_evaluation_model(model: ChatOpenAI | None = None) -> Runnable:
     """
     Create the evaluation model with structured output for finding evaluation.
+
+    The model is offered the EvaluationResult tool with tool_choice="auto" (see
+    EVALUATION_TOOL_NAME) and its first call to it is parsed.
 
     Args:
         model: Optional ChatOpenAI model (created from environment if not provided)
 
     Returns:
-        Configured model with structured output for batch evaluation; its reply is a dict with
-        the `raw` message, the `parsed` EvaluationResult and the `parsing_error`
+        Runnable taking the prompt; its reply is a dict with the `raw` message, the `parsed`
+        EvaluationResult (None when the reply has no usable call) and the `parsing_error`
     """
     if not model:
         model = create_evaluation_model()
 
-    # include_raw keeps the raw reply, so a reply that fails to parse (cut off at max_tokens,
-    # refused, or plain text) can be reported with its finish_reason instead of becoming None.
-    return model.with_structured_output(
-        EvaluationResult, method=STRUCTURED_OUTPUT_METHOD, include_raw=True
-    )
+    model_with_tool = model.bind_tools([EvaluationResult], tool_choice="auto")
+    parser = PydanticToolsParser(tools=[EvaluationResult], first_tool_only=True)
+
+    async def invoke(prompt: str) -> dict[str, Any]:
+        # The raw reply is kept, so a reply that fails to parse (cut off at max_tokens, refused,
+        # or plain text instead of the call) is reported with its finish_reason.
+        raw = await model_with_tool.ainvoke(prompt)
+        try:
+            parsed = parser.invoke(raw)
+        except Exception as e:
+            return {"raw": raw, "parsed": None, "parsing_error": e}
+        if not isinstance(parsed, EvaluationResult):
+            text = raw.text if isinstance(raw, AIMessage) else str(raw)
+            error = ValueError(
+                f"The reply did not call the {EVALUATION_TOOL_NAME} tool; it starts with: "
+                f"{text[:_TEXT_REPLY_EXCERPT_CHARS]!r}"
+            )
+            return {"raw": raw, "parsed": None, "parsing_error": error}
+        return {"raw": raw, "parsed": parsed, "parsing_error": None}
+
+    return RunnableLambda(invoke)
 
 
 async def evaluate_findings_structured(
@@ -212,7 +238,8 @@ Since these findings are related:
 - **Use the documentation and Q&A responses to understand intended behavior**
 
 ## RETURN FORMAT
-Return a JSON object with the following structure:
+Submit the evaluation by calling the `{EVALUATION_TOOL_NAME}` tool exactly once, with arguments of
+the following structure. Do not answer in plain text; the tool call is the only answer read:
 ```json
 {{
     "results": [
@@ -293,7 +320,8 @@ Since these findings are unrelated:
 - **Use the documentation and Q&A responses to understand intended behavior for each specific finding**
 
 ## RETURN FORMAT
-Return a JSON object with the following structure:
+Submit the evaluation by calling the `{EVALUATION_TOOL_NAME}` tool exactly once, with arguments of
+the following structure. Do not answer in plain text; the tool call is the only answer read:
 ```json
 {{
     "results": [

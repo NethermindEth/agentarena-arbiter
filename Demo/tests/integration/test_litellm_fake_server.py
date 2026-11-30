@@ -268,11 +268,13 @@ async def test_evaluation_request_and_parsed_reply(fake_litellm, findings, sampl
     assert "temperature" not in body
     assert "reasoning_effort" not in body
     assert [t["function"]["name"] for t in body["tools"]] == ["EvaluationResult"]
-    assert body["tool_choice"]["function"]["name"] == "EvaluationResult"
+    # claude-opus-5 rejects a forced (named or required) tool choice.
+    assert body["tool_choice"] == "auto"
     assert "response_format" not in body
     prompt = body["messages"][0]["content"]
     assert all(f.str_id in prompt for f in batch)
     assert sample_task_cache.selectedFilesContent in prompt
+    assert "calling the `EvaluationResult` tool exactly once" in prompt
 
 
 async def test_evaluation_temperature_dropped_for_opus(
@@ -319,6 +321,35 @@ async def test_evaluation_truncated_reply_reports_finish_reason(
     )
 
     with pytest.raises(ValueError, match="finish_reason=length"):
+        await evaluate_findings_structured(
+            create_structured_evaluation_model(), findings[2:], sample_task_cache
+        )
+
+
+async def test_evaluation_plain_text_reply_raises(fake_litellm, findings, sample_task_cache):
+    """With tool_choice="auto" the model may answer in text; that raises and quotes the text."""
+    fake_litellm.replies.append(
+        json_content_reply("The finding looks valid to me.", model="claude-opus-5-5")
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"finish_reason=stop.*did not call the EvaluationResult tool.*looks valid",
+    ):
+        await evaluate_findings_structured(
+            create_structured_evaluation_model(), findings[2:], sample_task_cache
+        )
+
+
+async def test_evaluation_invalid_tool_arguments_raise(fake_litellm, findings, sample_task_cache):
+    """A tool call whose arguments do not fit the schema raises instead of returning None."""
+    fake_litellm.replies.append(
+        tool_call_reply(
+            "EvaluationResult", {"results": [{"finding_id": "x"}]}, model="claude-opus-5-5"
+        )
+    )
+
+    with pytest.raises(ValueError, match="finish_reason=tool_calls"):
         await evaluate_findings_structured(
             create_structured_evaluation_model(), findings[2:], sample_task_cache
         )
