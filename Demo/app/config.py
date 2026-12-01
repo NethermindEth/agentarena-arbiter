@@ -14,7 +14,9 @@ class Settings(BaseSettings):
     litellm_server_url: str = Field(..., description="LiteLLM server base URL (http/https)")
     litellm_api_key: str = Field(..., description="LiteLLM API key, sent as X-LiteLLM-API-Key")
     litellm_timeout_seconds: float = Field(
-        1800.0,
+        # Just above LiteLLM's default request_timeout (6000 s), so an unconfigured proxy still
+        # times out first; lower both together to shorten the wait.
+        6060.0,
         gt=0,
         description=(
             "Seconds to wait for one model reply; set it slightly above the LiteLLM server's"

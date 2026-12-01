@@ -60,11 +60,11 @@ def create_litellm_chat_model(
         # Without an explicit timeout the OpenAI client waits forever on a stalled proxy. Replies
         # are not streamed, so the read timeout bounds the wait for the whole reply. Each retry
         # repeats the full call, so the worst case is (retries + 1) times the timeout.
-        # Deployment requirement, not enforced here: the LiteLLM server's request_timeout for
-        # both model keys must sit slightly below this setting, so the proxy times out and ends
-        # its upstream call first. LiteLLM's default (6000 s) is above this setting's default
-        # (1800 s); left unchanged, the client gives up first and a retry can overlap a reply
-        # the proxy is still generating, billing that generation twice.
+        # The LiteLLM server's request_timeout for both model keys must sit slightly below this
+        # setting, so the proxy times out and ends its upstream call first; otherwise the client
+        # gives up first and a retry can overlap a reply the proxy is still generating, billing
+        # that generation twice. The default (6060 s) sits above LiteLLM's default (6000 s);
+        # lowering one means lowering the other.
         timeout=httpx.Timeout(config.litellm_timeout_seconds, connect=CONNECT_TIMEOUT_SECONDS),
         max_retries=config.litellm_max_retries,
     )
