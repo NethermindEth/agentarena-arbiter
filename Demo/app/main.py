@@ -409,10 +409,13 @@ async def process_task(task_id: str):
     """
     Process all findings for a task that has ended.
     This function is called automatically when a task deadline passes.
-    Uses the Gemini-based deduplication and batch evaluation system.
+    Uses the deduplication and batch evaluation stages.
 
     Args:
         task_id: Task identifier for the ended task
+
+    Raises:
+        Exception: Any failure of deduplication or evaluation, after logging it.
     """
     try:
         logger.info(f"Processing task findings for task_id: {task_id}")
@@ -530,6 +533,9 @@ async def process_task(task_id: str):
         error_trace = traceback.format_exc()
         logger.error(f"Error during task processing for task_id: {task_id}: {str(e)}")
         logger.error(f"Traceback for task_id: {task_id}: {error_trace}")
+        # Both callers mark the task as processed only when this returns, so a failed run
+        # leaves its findings pending and the task open to a manual retry.
+        raise
 
 
 async def process_task_for_agent(task_id: str, agent_id: str):

@@ -9,10 +9,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from bson import ObjectId
 
-from app.core.claude_model import FindingEvaluation
 from app.core.deduplication import FindingDeduplication
+from app.core.deduplication_model import DeduplicationResult, DuplicateFinding
 from app.core.evaluation import FindingEvaluator
-from app.core.gemini_model import DeduplicationResult, DuplicateFinding
+from app.core.evaluation_model import FindingEvaluation
 from app.models.finding_db import FindingDB, Severity, Status
 
 
@@ -243,21 +243,18 @@ class TestCompleteWorkflow:
 
             deduplicator = FindingDeduplication(mongodb_client=mock_mongodb)
 
-            result = await deduplicator.process_findings(
-                "test-task", workflow_findings, sample_task_cache
-            )
+            with pytest.raises(Exception, match="Deduplication API error"):
+                await deduplicator.process_findings(
+                    "test-task", workflow_findings, sample_task_cache
+                )
 
-            # Verify error was logged during deduplication
             mock_logger.error.assert_called_with(
                 "Error during deduplication: Deduplication API error"
             )
 
-            # When deduplication fails, it should fallback to treating all findings as originals
-            assert result["summary"]["duplicates_found"] == 0
-            assert result["summary"]["originals_found"] == len(workflow_findings)
-
-            # All findings should be updated with UNIQUE_VALID status in the fallback
-            assert mock_mongodb.update_finding.call_count == len(workflow_findings)
+            # No finding is posted as unique_valid on a failed deduplication: no status is
+            # written at all.
+            mock_mongodb.update_finding.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_workflow_error_handling_evaluation_failure(

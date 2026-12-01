@@ -1,12 +1,12 @@
 """
 Finding deduplication module for security findings submissions.
-Uses Gemini 2.5 Pro to identify duplicates across all findings in a single prompt.
+Uses the deduplication model to identify duplicates across all findings in a single prompt.
 """
 
 import logging
 from typing import Any
 
-from app.core.gemini_model import (
+from app.core.deduplication_model import (
     DeduplicationResult,
     DuplicateFinding,
     create_structured_deduplication_model,
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 class FindingDeduplication:
     """
-    Handles deduplication of findings using Gemini.
+    Handles deduplication of findings using the deduplication model.
     Processes all findings in a single prompt to identify duplicates.
     """
 
@@ -41,13 +41,18 @@ class FindingDeduplication:
         self, findings: list[FindingDB], task_cache: TaskCache
     ) -> dict[str, Any]:
         """
-        Deduplicate findings using Gemini with structured output.
+        Deduplicate findings using the deduplication model with structured output.
 
         Args:
             findings: List of findings to deduplicate
+            task_cache: Task context containing smart contract files and documentation
 
         Returns:
             Dictionary containing deduplication results and statistics
+
+        Raises:
+            Exception: Whatever the deduplication call raised (proxy failure, or a reply that
+                could not be parsed), after logging it.
         """
         if not findings:
             return {
@@ -132,16 +137,10 @@ class FindingDeduplication:
             return results
 
         except Exception as e:
+            # Treating every finding as an original here would post each duplicate as
+            # unique_valid, so the failure stops the task before any status is written.
             logger.error(f"Error during deduplication: {str(e)}")
-            return {
-                "total": len(findings),
-                "duplicates": 0,
-                "originals": len(findings),
-                "duplicate_relationships": [],
-                "original_findings": findings,
-                "duplicate_findings": [],
-                "error": str(e),
-            }
+            raise
 
     def determine_finding_status(
         self,
