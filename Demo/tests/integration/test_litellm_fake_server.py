@@ -22,7 +22,7 @@ import pytest
 from bson import ObjectId
 from pydantic import ValidationError
 
-from app.config import config
+from app.config import Settings, config
 from app.core.deduplication_model import (
     DeduplicationResult,
     create_structured_deduplication_model,
@@ -33,13 +33,24 @@ from app.core.evaluation_model import (
     create_structured_evaluation_model,
     evaluate_findings_structured,
 )
-from app.core.litellm_client import LITELLM_API_KEY_HEADER
+from app.core.litellm_client import LITELLM_API_KEY_HEADER, model_base_name
 from app.models.finding_db import FindingDB
 from app.models.finding_input import Severity
 
 pytestmark = pytest.mark.integration
 
 FAKE_API_KEY = "fake-litellm-key"
+
+# The fixture runs with the production defaults; the parametrized tests repeat the request
+# checks for the other extended-thinking models the arbiter is expected to run with.
+DEFAULT_EVALUATION_MODEL = Settings.model_fields["evaluation_model"].default
+DEFAULT_DEDUPLICATION_MODEL = Settings.model_fields["deduplication_model"].default
+THINKING_EVALUATION_MODELS = [
+    "anthropic/claude-opus-4-8",
+    "anthropic/claude-opus-5",
+    "anthropic/claude-opus-5-5",
+]
+THINKING_DEDUPLICATION_MODELS = ["gemini/gemini-3.8-flash", "gemini/gemini-4-neon"]
 
 
 @dataclass
@@ -174,10 +185,10 @@ def fake_litellm(monkeypatch) -> Iterator[FakeLiteLLMServer]:
     monkeypatch.setattr(config, "litellm_api_key", FAKE_API_KEY)
     monkeypatch.setattr(config, "litellm_timeout_seconds", 10.0)
     monkeypatch.setattr(config, "litellm_max_retries", 0)
-    monkeypatch.setattr(config, "evaluation_model", "anthropic/claude-opus-4-8")
+    monkeypatch.setattr(config, "evaluation_model", DEFAULT_EVALUATION_MODEL)
     monkeypatch.setattr(config, "evaluation_max_tokens", 60000)
     monkeypatch.setattr(config, "evaluation_temperature", None)
-    monkeypatch.setattr(config, "deduplication_model", "gemini/gemini-3.8-flash")
+    monkeypatch.setattr(config, "deduplication_model", DEFAULT_DEDUPLICATION_MODEL)
     monkeypatch.setattr(config, "deduplication_max_tokens", 65536)
     monkeypatch.setattr(config, "deduplication_thinking_level", "high")
     monkeypatch.setattr(config, "deduplication_temperature", None)
@@ -228,11 +239,15 @@ def assert_authenticated(request: RecordedRequest) -> None:
     assert request.headers["authorization"] == f"Bearer {FAKE_API_KEY}"
 
 
-# Evaluation (Claude through LiteLLM, forced tool call)
+# Evaluation (Claude through LiteLLM, tool offered with tool_choice="auto")
 
 
-async def test_evaluation_request_and_parsed_reply(fake_litellm, findings, sample_task_cache):
-    """The evaluation sends a forced tool call to the Claude key and parses the tool arguments."""
+@pytest.mark.parametrize("model", THINKING_EVALUATION_MODELS)
+async def test_evaluation_request_and_parsed_reply(
+    fake_litellm, findings, sample_task_cache, monkeypatch, model
+):
+    """The evaluation offers the tool to the Claude key and parses the tool arguments."""
+    monkeypatch.setattr(config, "evaluation_model", model)
     batch = findings[:2]
     fake_litellm.replies.append(
         tool_call_reply(
@@ -248,7 +263,7 @@ async def test_evaluation_request_and_parsed_reply(fake_litellm, findings, sampl
                     for f in batch
                 ]
             },
-            model="claude-opus-4-8",
+            model=model_base_name(model),
         )
     )
 
@@ -263,7 +278,7 @@ async def test_evaluation_request_and_parsed_reply(fake_litellm, findings, sampl
     [request] = fake_litellm.requests
     assert_authenticated(request)
     body = request.body
-    assert body["model"] == "anthropic/claude-opus-4-8"
+    assert body["model"] == model
     assert body["max_completion_tokens"] == 60000
     assert "temperature" not in body
     assert "reasoning_effort" not in body
@@ -277,13 +292,15 @@ async def test_evaluation_request_and_parsed_reply(fake_litellm, findings, sampl
     assert "calling the `EvaluationResult` tool exactly once" in prompt
 
 
+@pytest.mark.parametrize("model", THINKING_EVALUATION_MODELS)
 async def test_evaluation_temperature_dropped_for_opus(
-    fake_litellm, findings, sample_task_cache, monkeypatch
+    fake_litellm, findings, sample_task_cache, monkeypatch, model
 ):
     """A configured temperature is left out of the request for an extended-thinking Claude."""
+    monkeypatch.setattr(config, "evaluation_model", model)
     monkeypatch.setattr(config, "evaluation_temperature", 0.2)
     fake_litellm.replies.append(
-        tool_call_reply("EvaluationResult", {"results": []}, model="claude-opus-4-8")
+        tool_call_reply("EvaluationResult", {"results": []}, model=model_base_name(model))
     )
 
     await evaluate_findings_structured(
@@ -297,10 +314,10 @@ async def test_evaluation_temperature_sent_for_other_models(
     fake_litellm, findings, sample_task_cache, monkeypatch
 ):
     """A configured temperature reaches the proxy for a model that accepts it."""
-    monkeypatch.setattr(config, "evaluation_model", "anthropic/claude-sonnet-4-5")
+    monkeypatch.setattr(config, "evaluation_model", "anthropic/claude-sonnet-5-5")
     monkeypatch.setattr(config, "evaluation_temperature", 0.2)
     fake_litellm.replies.append(
-        tool_call_reply("EvaluationResult", {"results": []}, model="claude-sonnet-4-5")
+        tool_call_reply("EvaluationResult", {"results": []}, model="claude-sonnet-5-5")
     )
 
     await evaluate_findings_structured(
@@ -308,7 +325,7 @@ async def test_evaluation_temperature_sent_for_other_models(
     )
 
     body = fake_litellm.requests[0].body
-    assert body["model"] == "anthropic/claude-sonnet-4-5"
+    assert body["model"] == "anthropic/claude-sonnet-5-5"
     assert body["temperature"] == 0.2
 
 
@@ -358,8 +375,12 @@ async def test_evaluation_invalid_tool_arguments_raise(fake_litellm, findings, s
 # Deduplication (Gemini through LiteLLM, json_schema)
 
 
-async def test_deduplication_request_and_parsed_reply(fake_litellm, findings, sample_task_cache):
+@pytest.mark.parametrize("model", THINKING_DEDUPLICATION_MODELS)
+async def test_deduplication_request_and_parsed_reply(
+    fake_litellm, findings, sample_task_cache, monkeypatch, model
+):
     """Deduplication asks for a json_schema reply with a reasoning effort and parses the JSON."""
+    monkeypatch.setattr(config, "deduplication_model", model)
     original, duplicate, _ = findings
     fake_litellm.replies.append(
         json_content_reply(
@@ -372,7 +393,7 @@ async def test_deduplication_request_and_parsed_reply(fake_litellm, findings, sa
                     }
                 ]
             },
-            model="gemini-3.8-flash",
+            model=model_base_name(model),
         )
     )
 
@@ -388,7 +409,7 @@ async def test_deduplication_request_and_parsed_reply(fake_litellm, findings, sa
     [request] = fake_litellm.requests
     assert_authenticated(request)
     body = request.body
-    assert body["model"] == "gemini/gemini-3.8-flash"
+    assert body["model"] == model
     assert body["max_completion_tokens"] == 65536
     assert body["reasoning_effort"] == "high"
     assert "temperature" not in body
@@ -423,7 +444,11 @@ async def test_deduplication_non_thinking_model_uses_temperature(
 
 async def test_deduplication_invalid_json_raises(fake_litellm, findings, sample_task_cache, caplog):
     """A complete reply that is not the schema's JSON raises and logs the raw text."""
-    fake_litellm.replies.append(json_content_reply("I could not decide.", model="gemini-3.8-flash"))
+    fake_litellm.replies.append(
+        json_content_reply(
+            "I could not decide.", model=model_base_name(DEFAULT_DEDUPLICATION_MODEL)
+        )
+    )
 
     with pytest.raises(ValueError, match=r"deduplication response \(finish_reason=stop\)") as info:
         await find_duplicates_structured(
@@ -440,7 +465,11 @@ async def test_deduplication_truncated_reply_raises(
     """A reply cut off at max tokens raises with finish_reason=length and logs reply and usage."""
     caplog.set_level(logging.INFO, logger="app.core.deduplication_model")
     fake_litellm.replies.append(
-        json_content_reply('{"results": [', model="gemini-3.8-flash", finish_reason="length")
+        json_content_reply(
+            '{"results": [',
+            model=model_base_name(DEFAULT_DEDUPLICATION_MODEL),
+            finish_reason="length",
+        )
     )
 
     with pytest.raises(
@@ -458,7 +487,9 @@ async def test_deduplication_truncated_reply_raises(
 async def test_deduplication_filtered_reply_raises(fake_litellm, findings, sample_task_cache):
     """A reply blocked by the content filter raises with finish_reason=content_filter."""
     fake_litellm.replies.append(
-        json_content_reply("", model="gemini-3.8-flash", finish_reason="content_filter")
+        json_content_reply(
+            "", model=model_base_name(DEFAULT_DEDUPLICATION_MODEL), finish_reason="content_filter"
+        )
     )
 
     with pytest.raises(ValueError, match=r"\(finish_reason=content_filter\)"):
@@ -479,7 +510,7 @@ async def test_retries_after_rate_limit(fake_litellm, findings, sample_task_cach
             body={"error": {"message": "rate limited", "type": "rate_limit_error"}},
             headers={"retry-after-ms": "10"},
         ),
-        json_content_reply({"results": []}, model="gemini-3.8-flash"),
+        json_content_reply({"results": []}, model=model_base_name(DEFAULT_DEDUPLICATION_MODEL)),
     ]
 
     result = await find_duplicates_structured(
@@ -510,7 +541,10 @@ async def test_times_out_on_a_stalled_proxy(fake_litellm, findings, sample_task_
     """A reply slower than LITELLM_TIMEOUT_SECONDS raises a timeout instead of hanging."""
     monkeypatch.setattr(config, "litellm_timeout_seconds", 0.3)
     fake_litellm.replies.append(
-        FakeReply(body=chat_completion({"content": "{}"}, "gemini-3.8-flash"), delay=2.0)
+        FakeReply(
+            body=chat_completion({"content": "{}"}, model_base_name(DEFAULT_DEDUPLICATION_MODEL)),
+            delay=2.0,
+        )
     )
 
     started = time.monotonic()

@@ -114,7 +114,10 @@ class TestLiteLLMClient:
         ("factory", "model"),
         [
             ("create_evaluation_model", "anthropic/claude-opus-4-8"),
+            ("create_evaluation_model", "anthropic/claude-opus-5"),
+            ("create_evaluation_model", "anthropic/claude-opus-5-5"),
             ("create_deduplication_model", "gemini/gemini-3.8-flash"),
+            ("create_deduplication_model", "gemini/gemini-4-neon"),
         ],
     )
     def test_model_uses_litellm_server_and_header(self, factory, model):
@@ -138,7 +141,7 @@ class TestLiteLLMClient:
             assert kwargs["model"] == model
             assert kwargs["base_url"] == "https://litellm.test"
             assert kwargs["default_headers"] == {"X-LiteLLM-API-Key": "litellm-test-key"}
-            # Both default models think, so the temperature is dropped (None leaves it out of
+            # Every model listed thinks, so the temperature is dropped (None leaves it out of
             # the request).
             assert kwargs["temperature"] is None
 
@@ -158,12 +161,13 @@ class TestLiteLLMClient:
         assert client.timeout.connect == 10.0
         assert client.max_retries == 0
 
-    def test_deduplication_thinking_level_becomes_reasoning_effort(self):
-        """A Gemini 3 deduplication thinking level reaches LiteLLM as the reasoning effort."""
+    @pytest.mark.parametrize("model", ["gemini/gemini-3.8-flash", "gemini/gemini-4-neon"])
+    def test_deduplication_thinking_level_becomes_reasoning_effort(self, model):
+        """A Gemini 3 or 4 deduplication thinking level reaches LiteLLM as the reasoning effort."""
         from app.core.deduplication_model import create_deduplication_model
 
         with patch("app.core.litellm_client.ChatOpenAI") as mock_chat_openai:
-            create_deduplication_model(model_name="gemini/gemini-3.8-flash", thinking_level="low")
+            create_deduplication_model(model_name=model, thinking_level="low")
 
             assert mock_chat_openai.call_args.kwargs["reasoning_effort"] == "low"
 

@@ -26,7 +26,7 @@ def create_litellm_chat_model(
     Create a chat model served by the LiteLLM proxy through its OpenAI-compatible API.
 
     Args:
-        model: Model key as registered in the LiteLLM server (e.g. `gemini/gemini-3.8-flash`)
+        model: Model key as registered in the LiteLLM server (e.g. `gemini/gemini-4-neon`)
         max_tokens: Maximum output tokens
         temperature: Optional temperature; omitted from the request when None
         reasoning_effort: Optional reasoning effort (low/medium/high); LiteLLM translates it to

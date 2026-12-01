@@ -43,7 +43,7 @@ the `tests` job in `.github/workflows/ci-tests.yaml`. The integration tests writ
   batch for validity and severity.
 - **`app/core/litellm_client.py`**: both models are reached through the LiteLLM proxy's
   OpenAI-compatible API (`LITELLM_SERVER_URL`), authenticated with `X-LiteLLM-API-Key`; the model
-  settings are LiteLLM model keys such as `anthropic/claude-opus-4-8`.
+  settings are LiteLLM model keys such as `anthropic/claude-opus-5-5`.
 - **`app/database/mongodb_handler.py`**: Motor access to the arbiter's `security_findings`
   database and the backend's `agent_arena` database (agents and tasks).
 - **`app/task_utils.py`**: downloads and extracts the task repository from the backend.

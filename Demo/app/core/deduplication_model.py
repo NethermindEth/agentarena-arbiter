@@ -45,7 +45,7 @@ def get_deduplication_config() -> dict[str, Any]:
 
 
 # Model name prefixes (without the LiteLLM provider prefix) that accept a thinking level and
-# ignore temperature: every Gemini 3 model thinks.
+# ignore temperature: every Gemini 3 and Gemini 4 model thinks.
 _THINKING_MODEL_PREFIXES = ("gemini-3", "gemini-4")
 
 # How the deduplication schema is requested through LiteLLM. json_schema becomes Gemini's native

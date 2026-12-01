@@ -92,13 +92,26 @@ Settings are read at import time, so the required variables must be set, with
 placeholders for everything but MongoDB; `.github/workflows/ci-tests.yaml` lists
 them. The integration tests write to the MongoDB at `MONGODB_URL`.
 
-`tests/live/` is skipped unless `LITELLM_LIVE_TESTS=1`. It makes real calls through the LiteLLM
-server, one per model and structured-output method, and is the check to run after changing a
-model, the LiteLLM server or a result schema:
+`tests/live/` makes real calls through the LiteLLM server and is the check to run after
+changing a model, the LiteLLM server or a result schema. It runs whenever the environment (or
+`.env`) holds real values for `LITELLM_SERVER_URL`, `LITELLM_API_KEY`, `EVALUATION_MODEL` and
+`DEDUPLICATION_MODEL`, and is skipped with the reason otherwise: a variable unset, a placeholder
+URL such as CI's `http://litellm.test`, or a model key that is not `<provider>/<model>`. The
+optional `EVALUATION_MAX_TOKENS`, `EVALUATION_TEMPERATURE`, `DEDUPLICATION_MAX_TOKENS`,
+`DEDUPLICATION_THINKING_LEVEL` and `DEDUPLICATION_TEMPERATURE` apply when set, and an invalid
+value also skips the tests. Since the settings load `.env`, a filled-in `.env` makes a plain
+`uv run pytest` spend tokens; add `-m "not external"` to leave the live tests out.
 
 ```bash
-LITELLM_LIVE_TESTS=1 LITELLM_SERVER_URL=https://... LITELLM_API_KEY=... uv run pytest tests/live -v
+uv run pytest tests/live -v
 ```
+
+Each stage is checked with the configured model, the default one and a list of others
+(`tests/live/live_settings.py`): `claude-opus-4-8`, `claude-opus-5`, `claude-opus-5-5` and
+`claude-sonnet-5-5` for evaluation, `gemini-3.8-flash` and `gemini-4-neon` for deduplication, each
+with both structured-output methods. A listed model the server does not serve at `/models` is
+skipped; the configured models are never skipped. `LITELLM_LIVE_EVALUATION_MODELS` and
+`LITELLM_LIVE_DEDUPLICATION_MODELS` (comma-separated LiteLLM keys) replace the lists.
 
 ### Prerequisites for Testing
 - A MongoDB at `MONGODB_URL`; every other setting takes a placeholder, the LLM and
@@ -227,13 +240,13 @@ The application requires the following environment variables:
 - `LITELLM_API_KEY`: LiteLLM API key, sent in the `X-LiteLLM-API-Key` header
 - `LITELLM_TIMEOUT_SECONDS`: Seconds to wait for one model reply (default: 1800). Replies are not streamed, so this bounds the whole reply; size it for the longest evaluation batch (up to `EVALUATION_MAX_TOKENS` of output). Set it slightly above the LiteLLM server's own `request_timeout` (per model or global; LiteLLM's default is 6000 seconds), and bound the wait with the server's value. That way the proxy times out first, ends its upstream call and returns an error, and the client's retry starts a fresh call. With the client timeout below the server's, the client disconnects and retries while the proxy may still be generating the first reply, unless the deployment cancels upstream calls on client disconnect, so the same long generation can be billed twice. Connecting to the server times out after 10 seconds.
 - `LITELLM_MAX_RETRIES`: Retries after a timeout, connection error, 429 or 5xx from LiteLLM (default: 3). Each retry repeats the whole call, so a run can wait up to (retries + 1) × `LITELLM_TIMEOUT_SECONDS` per call.
-- `EVALUATION_MODEL`: LiteLLM model key used for evaluation (Claude) (default: `anthropic/claude-opus-4-8`)
+- `EVALUATION_MODEL`: LiteLLM model key used for evaluation (Claude) (default: `anthropic/claude-opus-5-5`)
 - `EVALUATION_MAX_TOKENS`: Maximum tokens for Claude AI model (default: 60000)
-- `EVALUATION_TEMPERATURE`: Optional temperature for Claude (0.0-1.0). Unset by default. Ignored with a warning for extended-thinking models (`claude-opus-4-7`, `claude-opus-4-8`).
-- `DEDUPLICATION_MODEL`: LiteLLM model key used for deduplication (Gemini) (default: `gemini/gemini-3.8-flash`)
+- `EVALUATION_TEMPERATURE`: Optional temperature for Claude (0.0-1.0). Unset by default. Ignored with a warning for extended-thinking models (`claude-opus-4*` and `claude-opus-5*`, e.g. `claude-opus-4-8`, `claude-opus-5-5`).
+- `DEDUPLICATION_MODEL`: LiteLLM model key used for deduplication (Gemini) (default: `gemini/gemini-4-neon`)
 - `DEDUPLICATION_MAX_TOKENS`: Maximum output tokens for Gemini AI model (default: 65536)
-- `DEDUPLICATION_THINKING_LEVEL`: Optional thinking level (`low`/`medium`/`high`), sent to LiteLLM as the reasoning effort. Used only for thinking models (`gemini-3*`); ignored with a warning for other Gemini models.
-- `DEDUPLICATION_TEMPERATURE`: Optional temperature for Gemini (0.0-2.0). Unset by default. Used only for non-thinking Gemini models; ignored with a warning for thinking models (`gemini-3*`).
+- `DEDUPLICATION_THINKING_LEVEL`: Optional thinking level (`low`/`medium`/`high`), sent to LiteLLM as the reasoning effort. Used only for thinking models (`gemini-3*` and `gemini-4*`); ignored with a warning for other Gemini models.
+- `DEDUPLICATION_TEMPERATURE`: Optional temperature for Gemini (0.0-2.0). Unset by default. Used only for non-thinking Gemini models; ignored with a warning for thinking models (`gemini-3*` and `gemini-4*`).
 - `DEBUG`: Enable debug mode (default: true)
 - `LOG_LEVEL`: Set logging level (default: INFO)
 - `BACKEND_API_KEY`: API key for AgentArena backend
