@@ -1,5 +1,35 @@
 # Changelog
 
+## [1.4.0](https://github.com/NethermindEth/agentarena-arbiter/compare/v1.3.0...v1.4.0) (2026-12-01)
+
+
+### Features
+
+* Allow timeout / retry configuration. ([740e0ca](https://github.com/NethermindEth/agentarena-arbiter/commit/740e0caa20daadfe929175f7cd0d3b3d4e1b4fda))
+* Unify model access into LiteLLM. ([4b4d68b](https://github.com/NethermindEth/agentarena-arbiter/commit/4b4d68b47d8a4d9c890e2c0dd465cfc781394e9d))
+
+
+### Bug Fixes
+
+* a comment on timeouts. ([56eeca4](https://github.com/NethermindEth/agentarena-arbiter/commit/56eeca439f429e08381ef88dfb43f57ecd9c6649))
+* A missing file. ([d8d76d4](https://github.com/NethermindEth/agentarena-arbiter/commit/d8d76d4c9ed07b985420fcfe67d3d97dab41ea70))
+* Add more model prefixes into consideration for thinking and/or non-temperature configurability. ([f46189d](https://github.com/NethermindEth/agentarena-arbiter/commit/f46189d917d63858a724726b423d656bdeaf2a49))
+* capturing errors on overflowing content. ([e9d2f88](https://github.com/NethermindEth/agentarena-arbiter/commit/e9d2f88d59d31ac0597dd0d5c59665d3152f88e0))
+* default model values in .env.example. ([6d108f4](https://github.com/NethermindEth/agentarena-arbiter/commit/6d108f4c9c79353d24c6f998f73db76694ed76ac))
+* ensure the raw contents are included, so the parse error can be reported if the structured output cannot be parsed (e.g. due to a cap on output tokens). ([fd2dfe2](https://github.com/NethermindEth/agentarena-arbiter/commit/fd2dfe203513c25359dbfbff79486feb76a5f4d5))
+* make explicit assignment on arguments on ChatOpenAI. ([09466e1](https://github.com/NethermindEth/agentarena-arbiter/commit/09466e16efdf743c65c841ffed1b7d42af4a9542))
+* make tests and docs consistent about the models to use, and adding a parameterization on the models to try. ([8e18ae0](https://github.com/NethermindEth/agentarena-arbiter/commit/8e18ae02f425671a305b81c2674c4dee92b15e4f))
+* max retries to 3. ([bf789ee](https://github.com/NethermindEth/agentarena-arbiter/commit/bf789eea29751f0bf6c259899d638ed0ed299776))
+* minor error fix on length-based parse error on responses. ([e14c333](https://github.com/NethermindEth/agentarena-arbiter/commit/e14c33312907592115762eb8021c93fbe9760bb0))
+* not force tools anymore (suitable for Opus 5.5) and add tests. ([e8e2b62](https://github.com/NethermindEth/agentarena-arbiter/commit/e8e2b6262dfbe86aea824bd86f044881cf0ba710))
+* Proper settings in .env.example. ([ba875f2](https://github.com/NethermindEth/agentarena-arbiter/commit/ba875f26ecd7c3244371575477552353fcb1f8e9))
+* raise exceptions to prevent a failed processing to be committed, and fixing a comment. ([2e6a166](https://github.com/NethermindEth/agentarena-arbiter/commit/2e6a166c2c85ee714ba2d63d067f1d8b80fe4493))
+* remarks on timeouts comparison between server and client, so there are no overlapping calls in the server side. ([dfcf569](https://github.com/NethermindEth/agentarena-arbiter/commit/dfcf569b9dcd7741c3a97b3426b001169cdc50a1))
+* Rename some environment variables. ([c207205](https://github.com/NethermindEth/agentarena-arbiter/commit/c207205d94a0bae41d13f79c4cc2a0fe4661acbf))
+* Structured output management and renaming variables. ([7228019](https://github.com/NethermindEth/agentarena-arbiter/commit/722801919293631d179ac8e6539042f227ae5f3e))
+* Stuff in .env.example. ([fb73615](https://github.com/NethermindEth/agentarena-arbiter/commit/fb736150efdf4d732a4732291d96d5fe8ded10a4))
+* update a default timeout and some comments. ([8496275](https://github.com/NethermindEth/agentarena-arbiter/commit/84962757cb74b59671ac649c93093a5ee890303a))
+
 ## [1.3.0](https://github.com/NethermindEth/agentarena-arbiter/compare/v1.2.1...v1.3.0) (2026-10-28)
 
 
