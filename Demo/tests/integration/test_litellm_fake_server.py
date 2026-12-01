@@ -20,6 +20,7 @@ from typing import Any
 import openai
 import pytest
 from bson import ObjectId
+from langchain_core.exceptions import ContextOverflowError
 from pydantic import ValidationError
 
 from app.config import Settings, config
@@ -28,6 +29,7 @@ from app.core.deduplication_model import (
     create_structured_deduplication_model,
     find_duplicates_structured,
 )
+from app.core.evaluation import CONTEXT_OVERFLOW_COMMENT, FindingEvaluator
 from app.core.evaluation_model import (
     EvaluationResult,
     create_structured_evaluation_model,
@@ -568,3 +570,94 @@ async def test_wrong_key_is_reported(fake_litellm, findings, sample_task_cache):
         )
 
     assert len(fake_litellm.requests) == 1
+
+
+# Context overflow: the provider rejects a prompt over the context window with a 400 that
+# langchain-openai raises as a ContextOverflowError.
+
+
+def context_overflow_reply() -> FakeReply:
+    """The 400 LiteLLM returns when the prompt exceeds the model's context window."""
+    return FakeReply(
+        status=400,
+        body={
+            "error": {
+                "message": "litellm.ContextWindowExceededError: prompt is too long: "
+                "250000 tokens > 200000 maximum",
+                "type": "invalid_request_error",
+                "code": "400",
+            }
+        },
+    )
+
+
+def valid_verdicts(*batch: FindingDB) -> FakeReply:
+    """A tool call that judges every finding in the batch valid."""
+    return tool_call_reply(
+        "EvaluationResult",
+        {
+            "results": [
+                {"finding_id": f.str_id, "is_valid": True, "severity": "High", "comment": "Ok."}
+                for f in batch
+            ]
+        },
+        model=model_base_name(DEFAULT_EVALUATION_MODEL),
+    )
+
+
+async def test_overflowing_batch_is_split_and_lone_overflow_disputed(
+    fake_litellm, findings, sample_task_cache, mock_mongodb
+):
+    """An overflowing batch is halved; only the finding that overflows alone is disputed."""
+    first, second, third = findings
+    mock_mongodb.update_finding.return_value = True
+    fake_litellm.replies.extend(
+        [
+            context_overflow_reply(),  # [first, second, third]
+            valid_verdicts(first),  # [first]
+            context_overflow_reply(),  # [second, third]
+            context_overflow_reply(),  # [second]
+            valid_verdicts(third),  # [third]
+        ]
+    )
+    evaluator = FindingEvaluator(mongodb_client=mock_mongodb)
+
+    result = await evaluator.evaluate_all_findings("task", findings, [], sample_task_cache)
+
+    verdicts = {r.finding_id: r for r in result["evaluation_results"]}
+    assert set(verdicts) == {f.str_id for f in findings}
+    assert verdicts[first.str_id].is_valid and verdicts[third.str_id].is_valid
+    assert not verdicts[second.str_id].is_valid
+    assert verdicts[second.str_id].comment == CONTEXT_OVERFLOW_COMMENT
+    assert result["application_results"]["disputed_count"] == 1
+    assert len(fake_litellm.requests) == 5
+
+
+async def test_every_finding_overflowing_alone_aborts(
+    fake_litellm, findings, sample_task_cache, mock_mongodb
+):
+    """When no finding fits on its own, the task context overflows: nothing is disputed."""
+    fake_litellm.replies.extend(context_overflow_reply() for _ in range(5))
+    evaluator = FindingEvaluator(mongodb_client=mock_mongodb)
+
+    with pytest.raises(ContextOverflowError, match="task context alone"):
+        await evaluator.evaluate_all_findings("task", findings, [], sample_task_cache)
+
+    mock_mongodb.update_finding.assert_not_called()
+
+
+async def test_other_bad_request_is_not_contained(
+    fake_litellm, findings, sample_task_cache, mock_mongodb
+):
+    """A 400 for anything but the context window (a misconfigured request) aborts evaluation."""
+    fake_litellm.replies.append(
+        FakeReply(status=400, body={"error": {"message": "Unknown parameter: 'foo'"}})
+    )
+    evaluator = FindingEvaluator(mongodb_client=mock_mongodb)
+
+    with pytest.raises(openai.BadRequestError) as raised:
+        await evaluator.evaluate_all_findings("task", findings, [], sample_task_cache)
+
+    assert not isinstance(raised.value, ContextOverflowError)
+    assert len(fake_litellm.requests) == 1
+    mock_mongodb.update_finding.assert_not_called()

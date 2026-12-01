@@ -160,5 +160,6 @@ class TestProcessTaskScheduled:
 
         await process_task_scheduled(task_id)
 
-        # Should log error
+        # Should log error, and leave the task unmarked so it can be processed again
         mock_logger.error.assert_called_once()
+        mock_mongodb.set_metadata.assert_not_called()

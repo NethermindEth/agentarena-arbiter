@@ -45,9 +45,14 @@ class FindingDeduplication:
 
         Args:
             findings: List of findings to deduplicate
+            task_cache: Task context containing smart contract files and documentation
 
         Returns:
             Dictionary containing deduplication results and statistics
+
+        Raises:
+            Exception: Whatever the deduplication call raised (proxy failure, or a reply that
+                could not be parsed), after logging it.
         """
         if not findings:
             return {
@@ -132,16 +137,10 @@ class FindingDeduplication:
             return results
 
         except Exception as e:
+            # Treating every finding as an original here would post each duplicate as
+            # unique_valid, so the failure stops the task before any status is written.
             logger.error(f"Error during deduplication: {str(e)}")
-            return {
-                "total": len(findings),
-                "duplicates": 0,
-                "originals": len(findings),
-                "duplicate_relationships": [],
-                "original_findings": findings,
-                "duplicate_findings": [],
-                "error": str(e),
-            }
+            raise
 
     def determine_finding_status(
         self,

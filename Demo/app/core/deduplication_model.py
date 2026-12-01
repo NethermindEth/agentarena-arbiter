@@ -151,7 +151,7 @@ async def find_duplicates_structured(
     Args:
         model_with_structured_output: Model configured with structured output
         findings: List of findings to analyze for duplicates
-        task_context: Task context containing smart contract files and documentation
+        task_cache: Task context containing smart contract files and documentation
 
     Returns:
         Structured deduplication result with guaranteed JSON format
