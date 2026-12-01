@@ -2,6 +2,8 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
+from langchain_core.exceptions import ContextOverflowError
+
 from app.core.deduplication_model import DuplicateFinding
 from app.core.evaluation_model import (
     EvaluationResult,
@@ -15,6 +17,12 @@ from app.models.finding_input import Severity
 from app.types import TaskCache
 
 logger = logging.getLogger(__name__)
+
+# The verdict for a finding that does not fit the context window even when evaluated alone.
+CONTEXT_OVERFLOW_COMMENT = (
+    "Not evaluated: this finding does not fit the evaluation model's context window, even when "
+    "evaluated on its own."
+)
 
 
 class FindingEvaluator:
@@ -167,6 +175,58 @@ class FindingEvaluator:
 
         return evaluation_results
 
+    async def evaluate_findings_contained(
+        self, findings_batch: list[FindingDB], task_cache: TaskCache, related_findings: bool
+    ) -> tuple[list[FindingEvaluation], list[str]]:
+        """
+        Evaluate a batch, containing the provider's rejection of a prompt over the context window.
+
+        A batch that overflows is split in halves, each evaluated the same way, so one overlong
+        finding (descriptions have no length limit) costs only its own verdict. A finding that
+        overflows on its own is disputed with CONTEXT_OVERFLOW_COMMENT. Every other error,
+        including other rejections of the request, propagates.
+
+        Args:
+            findings_batch: List of findings to evaluate
+            task_cache: Task context containing smart contract files and documentation
+            related_findings: Whether the findings are related to each other
+
+        Returns:
+            The evaluation results, and the IDs of the findings disputed for overflowing alone
+        """
+        try:
+            results = await self.evaluate_findings_batch(
+                findings_batch, task_cache, related_findings
+            )
+            return results, []
+        except ContextOverflowError as e:
+            if len(findings_batch) > 1:
+                middle = len(findings_batch) // 2
+                logger.warning(
+                    f"A batch of {len(findings_batch)} findings overflows the context window; "
+                    f"evaluating it in two halves: {e}"
+                )
+                first, first_overflowed = await self.evaluate_findings_contained(
+                    findings_batch[:middle], task_cache, related_findings
+                )
+                second, second_overflowed = await self.evaluate_findings_contained(
+                    findings_batch[middle:], task_cache, related_findings
+                )
+                return first + second, first_overflowed + second_overflowed
+
+            finding = findings_batch[0]
+            logger.warning(
+                f"Finding {finding.str_id} overflows the context window on its own; "
+                f"disputing it: {e}"
+            )
+            verdict = FindingEvaluation(
+                finding_id=finding.str_id,
+                is_valid=False,
+                severity=Severity(finding.severity).value,
+                comment=CONTEXT_OVERFLOW_COMMENT,
+            )
+            return [verdict], [finding.str_id]
+
     async def apply_evaluation_results(
         self, task_id: str, evaluation_results: list[FindingEvaluation]
     ) -> dict[str, Any]:
@@ -284,6 +344,7 @@ class FindingEvaluator:
             related_findings_groups = []
 
         all_evaluation_results = []
+        overflowed_ids: list[str] = []
 
         # Process each batch
         for i, batch in enumerate(related_findings_groups):
@@ -291,16 +352,30 @@ class FindingEvaluator:
                 f"Processing related findings group {i + 1}/{len(related_findings_groups)} with {len(batch)} findings"
             )
 
-            batch_results = await self.evaluate_findings_batch(batch, task_cache, True)
+            batch_results, overflowed = await self.evaluate_findings_contained(
+                batch, task_cache, True
+            )
             all_evaluation_results.extend(batch_results)
+            overflowed_ids.extend(overflowed)
 
         for i, batch in enumerate(individual_findings_groups):
             logger.info(
                 f"Processing individual findings group {i + 1}/{len(individual_findings_groups)} with {len(batch)} findings"
             )
 
-            batch_results = await self.evaluate_findings_batch(batch, task_cache, False)
+            batch_results, overflowed = await self.evaluate_findings_contained(
+                batch, task_cache, False
+            )
             all_evaluation_results.extend(batch_results)
+            overflowed_ids.extend(overflowed)
+
+        # When no finding fits on its own, the task context is what overflows, not the findings;
+        # disputing them all would blame every agent for it.
+        if overflowed_ids and len(overflowed_ids) == len(all_evaluation_results):
+            raise ContextOverflowError(
+                f"All {len(overflowed_ids)} findings overflow the evaluation model's context "
+                "window on their own; the task context alone is likely too large"
+            )
 
         # Apply all evaluation results
         apply_results = await self.apply_evaluation_results(task_id, all_evaluation_results)
