@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.3.0](https://github.com/NethermindEth/agentarena-arbiter/compare/v1.2.1...v1.3.0) (2026-10-28)
+
+
+* cut release 1.3.0 ([087615c](https://github.com/NethermindEth/agentarena-arbiter/commit/087615c8169fe9c3b3c372c8d8f02eac1a44b422))
+
+## [1.2.1](https://github.com/NethermindEth/agentarena-arbiter/compare/v1.2.0...v1.2.1) (2026-10-23)
+
+
+### Bug Fixes
+
+* **deps:** bump OS and Python dependencies ([005f765](https://github.com/NethermindEth/agentarena-arbiter/commit/005f76578540611e43c9650d44739277a6ba3b8b))
+* **deps:** bump OS and Python dependencies ([3fd8967](https://github.com/NethermindEth/agentarena-arbiter/commit/3fd896737a8ad422b8901a6b981e5a62e52b2701))
+
 ## [1.2.0](https://github.com/NethermindEth/agentarena-arbiter/compare/v1.1.0...v1.2.0) (2026-09-29)
 
 

@@ -9,10 +9,10 @@ from unittest.mock import patch
 import pytest
 from bson import ObjectId
 
-from app.core.claude_model import FindingEvaluation
 from app.core.deduplication import FindingDeduplication
+from app.core.deduplication_model import DeduplicationResult, DuplicateFinding
 from app.core.evaluation import FindingEvaluator
-from app.core.gemini_model import DeduplicationResult, DuplicateFinding
+from app.core.evaluation_model import FindingEvaluation
 from app.models.finding_db import FindingDB, Severity, Status
 
 
@@ -240,21 +240,18 @@ class TestCompleteWorkflow:
 
             deduplicator = FindingDeduplication()
 
-            result = await deduplicator.process_findings(
-                "test-task", workflow_findings, sample_task_cache
-            )
+            with pytest.raises(Exception, match="Deduplication API error"):
+                await deduplicator.process_findings(
+                    "test-task", workflow_findings, sample_task_cache
+                )
 
-            # Verify error was logged during deduplication
             mock_logger.error.assert_called_with(
                 "Error during deduplication: Deduplication API error"
             )
 
-            # When deduplication fails, it should fallback to treating all findings as originals
-            assert result["summary"]["duplicates_found"] == 0
-            assert result["summary"]["originals_found"] == len(workflow_findings)
-
-            # Every finding is set UNIQUE_VALID in the fallback
-            assert all(f.status == Status.UNIQUE_VALID for f in workflow_findings)
+            # No finding is set unique_valid on a failed deduplication: every status stays as
+            # it was, and nothing reaches the backend.
+            assert all(f.status == Status.PENDING for f in workflow_findings)
 
     @pytest.mark.asyncio
     async def test_workflow_error_handling_evaluation_failure(
