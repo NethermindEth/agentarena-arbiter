@@ -30,8 +30,8 @@ pre-commit install       # once per clone, from the repository root; runs the sa
 ```
 
 Settings are read when `app.config` is imported and the required ones have no defaults, so the
-tests need the four `BACKEND_*_ENDPOINT` values, `BACKEND_API_KEY`, `CLAUDE_API_KEY` and
-`GEMINI_API_KEY` set; placeholders do, since every outbound call is mocked. See the `tests` job
+tests need the four `BACKEND_*_ENDPOINT` values, `BACKEND_API_KEY`, `LITELLM_SERVER_URL` and
+`LITELLM_API_KEY` set; placeholders do, since every outbound call is mocked. See the `tests` job
 in `.github/workflows/ci-tests.yaml`.
 
 ## Architecture
@@ -39,10 +39,13 @@ in `.github/workflows/ci-tests.yaml`.
 - **`app/main.py`**: the HTTP surface (the backend-key endpoints under `/tasks/{task_id}/...`
   and `/schedule-task/{task_id}`), the APScheduler job per approved task, and the deadline
   processing that downloads the repository, runs both LLM stages and posts the verdicts.
-- **`app/core/deduplication.py`** and **`app/core/gemini_model.py`**: one structured Gemini call
-  groups findings that describe the same bug.
-- **`app/core/evaluation.py`** and **`app/core/claude_model.py`**: Claude judges each group or
+- **`app/core/deduplication.py`** and **`app/core/deduplication_model.py`**: one structured
+  Gemini call groups findings that describe the same bug.
+- **`app/core/evaluation.py`** and **`app/core/evaluation_model.py`**: Claude judges each group or
   batch for validity and severity.
+- **`app/core/litellm_client.py`**: both models are reached through the LiteLLM proxy's
+  OpenAI-compatible API (`LITELLM_SERVER_URL`), authenticated with `X-LiteLLM-API-Key`; the model
+  settings are LiteLLM model keys such as `anthropic/claude-opus-5-5`.
 - **`app/backend_tasks.py`**: reads tasks from the backend's `/api/arbiter/approved-tasks` and
   `/api/arbiter/tasks/{task_id}`.
 - **`app/backend_metadata.py`**: reads and replaces the arbiter's free-form per-task metadata at

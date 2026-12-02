@@ -194,7 +194,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Security Findings API",
     description="API for managing security findings and deduplication",
-    version="1.2.1",  # x-release-please-version
+    version="1.3.0",  # x-release-please-version
     lifespan=lifespan,
 )
 
@@ -380,7 +380,7 @@ async def process_task(task_id: str) -> bool:
     """
     Process all findings for a task that has ended.
     This function is called automatically when a task deadline passes.
-    Uses the Gemini-based deduplication and batch evaluation system.
+    Uses the deduplication and batch evaluation stages.
 
     Args:
         task_id: Task identifier for the ended task
