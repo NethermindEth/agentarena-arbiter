@@ -59,6 +59,29 @@ REFRESH_INTERVAL_SECONDS = 1800  # 30 minutes
 # Reference to refresh schedule background task so we can cancel it on shutdown
 refresh_schedule_task = None
 
+# One process-local claim per task. The lock is held through the marker recheck, run, and marker
+# write so scheduled and manual entry points cannot both pay for the same evaluation.
+_task_processing_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+_task_processing_locks_guard = asyncio.Lock()
+
+
+@asynccontextmanager
+async def task_processing_lock(task_id: str):
+    """Serialize task processing in this process and discard idle task locks."""
+    async with _task_processing_locks_guard:
+        lock, users = _task_processing_locks.get(task_id, (asyncio.Lock(), 0))
+        _task_processing_locks[task_id] = (lock, users + 1)
+    try:
+        async with lock:
+            yield
+    finally:
+        async with _task_processing_locks_guard:
+            lock, users = _task_processing_locks[task_id]
+            if users == 1:
+                del _task_processing_locks[task_id]
+            else:
+                _task_processing_locks[task_id] = (lock, users - 1)
+
 
 async def schedule_task_processing(task_id: str, start_time: datetime, deadline: datetime):
     """
@@ -113,23 +136,26 @@ async def process_task_scheduled(task_id: str):
         task_id: Task identifier
     """
     try:
-        logger.info(f"Scheduled task processing triggered for task {task_id}")
+        async with task_processing_lock(task_id):
+            logger.info(f"Scheduled task processing triggered for task {task_id}")
 
-        marker = await fetch_processed_marker(task_id, config)
-        if marker:
-            logger.info(
-                f"Task {task_id} was already processed at {marker.get('processed_at')}. Skipping."
-            )
-            return
+            marker = await fetch_processed_marker(task_id, config)
+            if marker:
+                logger.info(
+                    f"Task {task_id} was already processed at {marker.get('processed_at')}. Skipping."
+                )
+                return
 
-        # A failed run leaves the task unmarked, so POST /tasks/{task_id}/process can retry it.
-        if not await process_task(task_id):
-            logger.error(f"Scheduled processing of task {task_id} failed; not marking it processed")
-            return
+            # A failed run stays unmarked, so the scheduled job or manual endpoint can retry it.
+            if not await process_task(task_id):
+                logger.error(
+                    f"Scheduled processing of task {task_id} failed; not marking it processed"
+                )
+                return
 
-        await mark_task_processed(task_id, config, scheduled=True)
+            await mark_task_processed(task_id, config, scheduled=True)
 
-        logger.info(f"Marked task {task_id} as processed via scheduled job")
+            logger.info(f"Marked task {task_id} as processed via scheduled job")
 
     except Exception as e:
         logger.error(f"Error in scheduled task processing for task {task_id}: {str(e)}")
@@ -533,56 +559,58 @@ async def trigger_task_processing(task_id: str, x_api_key: str = Header(..., ali
         if x_api_key != config.backend_api_key:
             raise HTTPException(status_code=401, detail="Invalid API key")
 
-        try:
-            marker = await fetch_processed_marker(task_id, config)
-        except TaskNotFoundError as e:
-            raise HTTPException(status_code=404, detail=f"Task {task_id} not found") from e
+        async with task_processing_lock(task_id):
+            try:
+                marker = await fetch_processed_marker(task_id, config)
+            except TaskNotFoundError as e:
+                raise HTTPException(status_code=404, detail=f"Task {task_id} not found") from e
 
-        if marker:
-            logger.info(f"Task {task_id} was already processed at {marker.get('processed_at')}")
-            return {
-                "task_id": task_id,
-                "status": "already_processed",
-                "message": f"Task was already processed at {marker.get('processed_at')}",
-                "processed_at": marker.get("processed_at"),
-                "scheduled_processing": marker.get("scheduled_processing", False),
-            }
+            if marker:
+                logger.info(f"Task {task_id} was already processed at {marker.get('processed_at')}")
+                return {
+                    "task_id": task_id,
+                    "status": "already_processed",
+                    "message": f"Task was already processed at {marker.get('processed_at')}",
+                    "processed_at": marker.get("processed_at"),
+                    "scheduled_processing": marker.get("scheduled_processing", False),
+                }
 
-        findings = await fetch_findings(task_id, config)
+            findings = await fetch_findings(task_id, config)
 
-        if findings is None:
-            raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
+            if findings is None:
+                raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
 
-        if not findings:
-            return {
-                "task_id": task_id,
-                "status": "no_findings",
-                "message": "No findings found for this task",
-                "total_findings": 0,
-            }
+            if not findings:
+                return {
+                    "task_id": task_id,
+                    "status": "no_findings",
+                    "message": "No findings found for this task",
+                    "total_findings": 0,
+                }
 
-        logger.info(
-            f"Manual task processing triggered for task: {task_id} with {len(findings)} findings"
-        )
-
-        # A failed run leaves the task unmarked, so this endpoint can be called again.
-        if not await process_task(task_id):
-            raise HTTPException(
-                status_code=502, detail=f"Processing task {task_id} failed; see the arbiter's log"
+            logger.info(
+                f"Manual task processing triggered for task: {task_id} with {len(findings)} findings"
             )
 
-        current_time = await mark_task_processed(task_id, config, scheduled=False)
+            # A failed run leaves the task unmarked, so this endpoint can be called again.
+            if not await process_task(task_id):
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Processing task {task_id} failed; see the arbiter's log",
+                )
 
-        logger.info(f"Manual task processing completed for task: {task_id}")
+            current_time = await mark_task_processed(task_id, config, scheduled=False)
 
-        return {
-            "task_id": task_id,
-            "status": "processed",
-            "message": "Task processing completed successfully",
-            "processed_at": current_time.isoformat(),
-            "total_findings": len(findings),
-            "manual_trigger": True,
-        }
+            logger.info(f"Manual task processing completed for task: {task_id}")
+
+            return {
+                "task_id": task_id,
+                "status": "processed",
+                "message": "Task processing completed successfully",
+                "processed_at": current_time.isoformat(),
+                "total_findings": len(findings),
+                "manual_trigger": True,
+            }
 
     except HTTPException:
         raise
