@@ -173,3 +173,100 @@ class TestProcessTaskScheduled:
 
         mock_logger.error.assert_called_once()
         mock_mark.assert_not_called()
+
+    async def test_scheduled_and_manual_runs_do_not_process_same_task_concurrently(
+        self, monkeypatch
+    ):
+        """A scheduled run and a manual trigger must share one per-task claim."""
+        import asyncio
+
+        import app.main as app_main
+
+        marker = None
+        marker_checks = 0
+        both_checked = asyncio.Event()
+        processed = 0
+        findings = [Mock()]
+
+        async def fetch_marker(_task_id, _config):
+            nonlocal marker_checks
+            marker_checks += 1
+            if marker_checks == 2:
+                both_checked.set()
+            try:
+                await asyncio.wait_for(both_checked.wait(), timeout=0.1)
+            except TimeoutError:
+                pass
+            return marker
+
+        async def process(_task_id):
+            nonlocal processed
+            processed += 1
+            await asyncio.sleep(0)
+            return True
+
+        async def fetch_findings(_task_id, _config):
+            return findings
+
+        async def mark_processed(*_args, **_kwargs):
+            nonlocal marker
+            marker = {"processed_at": datetime.now(UTC).isoformat()}
+            return datetime.now(UTC)
+
+        monkeypatch.setattr(app_main, "fetch_processed_marker", fetch_marker)
+        monkeypatch.setattr(app_main, "process_task", process)
+        monkeypatch.setattr(app_main, "fetch_findings", fetch_findings)
+        monkeypatch.setattr(
+            app_main,
+            "mark_task_processed",
+            mark_processed,
+        )
+
+        await asyncio.gather(
+            app_main.process_task_scheduled("race-task"),
+            app_main.trigger_task_processing("race-task", app_main.config.backend_api_key),
+        )
+
+        assert processed == 1
+        assert marker is not None
+
+    async def test_cancelled_processing_releases_claim_for_retry(self, monkeypatch):
+        """Cancellation must release the task lock and leave retry available."""
+        import asyncio
+
+        import app.main as app_main
+
+        entered_process = asyncio.Event()
+        marker = None
+
+        async def fetch_marker(_task_id, _config):
+            return marker
+
+        async def process(_task_id):
+            entered_process.set()
+            await asyncio.Event().wait()
+
+        async def mark_processed(*_args, **_kwargs):
+            nonlocal marker
+            marker = {"processed_at": datetime.now(UTC).isoformat()}
+            return datetime.now(UTC)
+
+        monkeypatch.setattr(app_main, "fetch_processed_marker", fetch_marker)
+        monkeypatch.setattr(app_main, "process_task", process)
+        monkeypatch.setattr(app_main, "mark_task_processed", mark_processed)
+
+        cancelled_run = asyncio.create_task(app_main.process_task_scheduled("retry-task"))
+        await entered_process.wait()
+        cancelled_run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled_run
+
+        assert marker is None
+        assert "retry-task" not in app_main._task_processing_locks
+
+        async def successful_process(_task_id):
+            return True
+
+        monkeypatch.setattr(app_main, "process_task", successful_process)
+        await app_main.process_task_scheduled("retry-task")
+        assert marker is not None
