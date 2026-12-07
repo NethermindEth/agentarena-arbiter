@@ -64,8 +64,9 @@ jobs:
         the LLM keys, reads the backend's MongoDB directly, and its verdicts decide who is paid.
         Review as if funds are on the line.
 
-        Stack, all under `Demo/`: FastAPI and one APScheduler job per task in `app/main.py`, the
-        Gemini and Claude stages in `app/core/`, Motor access to both MongoDB databases in
+        Stack, all under `Demo/`: FastAPI in `app/main.py`, the loop that claims ended tasks from
+        the backend's judging queue in `app/judging_loop.py`, the Gemini and Claude stages in
+        `app/core/`, Motor access to both MongoDB databases in
         `app/database/mongodb_handler.py`, pydantic-settings in `app/config.py`, pytest in `tests/`.
 
         SECURITY CONCERNS (report in `security_concerns`; when there are none, answer exactly "No"):
