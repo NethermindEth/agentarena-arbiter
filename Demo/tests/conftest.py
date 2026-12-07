@@ -6,11 +6,13 @@ import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
 import pytest
 from bson import ObjectId
 
 from app.models.finding_db import Severity, Status
 from app.types import Task, TaskCache, default_languages
+from tests.fake_backend import API_KEY, FINDINGS_ENDPOINT, TASKS_ENDPOINT, FakeBackend
 
 
 @pytest.fixture
@@ -151,27 +153,36 @@ def client():
 
     from app.main import app
 
-    with (
-        patch("app.main.fetch_task", new_callable=AsyncMock) as mock_fetch_task,
-        patch(
-            "app.main.fetch_findings", new_callable=AsyncMock, return_value=[]
-        ) as mock_fetch_findings,
-        patch(
-            "app.main.fetch_processed_marker", new_callable=AsyncMock, return_value=None
-        ) as mock_fetch_marker,
-        patch(
-            "app.main.mark_task_processed",
-            new_callable=AsyncMock,
-            return_value=datetime(2026, 1, 2, tzinfo=UTC),
-        ) as mock_mark_processed,
-    ):
-        # Created without its lifespan, so no scheduler starts
+    with patch(
+        "app.main.fetch_findings", new_callable=AsyncMock, return_value=[]
+    ) as mock_fetch_findings:
+        # Created without its lifespan, so the judging loop does not start
         client = TestClient(app, base_url="http://testserver")
 
-        # Attach the mocks to the client so tests can configure them
-        client.mock_fetch_task = mock_fetch_task
+        # Attach the mock to the client so tests can configure it
         client.mock_fetch_findings = mock_fetch_findings
-        client.mock_fetch_marker = mock_fetch_marker
-        client.mock_mark_processed = mock_mark_processed
 
         yield client
+
+
+@pytest.fixture
+def fake_backend():
+    """Serve every httpx client the code under test creates from a FakeBackend."""
+    backend = FakeBackend()
+    real_client = httpx.AsyncClient
+
+    def client_on_fake_backend(**kwargs):
+        return real_client(transport=httpx.MockTransport(backend.handle), **kwargs)
+
+    with patch("httpx.AsyncClient", client_on_fake_backend):
+        yield backend
+
+
+@pytest.fixture
+def backend_config():
+    """Settings naming the FakeBackend's endpoints and key."""
+    config = Mock()
+    config.backend_tasks_endpoint = TASKS_ENDPOINT
+    config.backend_findings_endpoint = FINDINGS_ENDPOINT
+    config.backend_api_key = API_KEY
+    return config

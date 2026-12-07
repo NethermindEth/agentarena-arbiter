@@ -5,7 +5,6 @@ name = "agentarena-arbiter"
 version = "0.0.0"
 requires-python = "==3.14.*"
 dependencies = [
-    "apscheduler==3.11.3",
     "fastapi==0.161.0",
     "uvicorn==0.54.0",
     "pydantic==2.14.1",

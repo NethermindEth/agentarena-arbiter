@@ -75,9 +75,9 @@ class Task(BaseModel):
     @classmethod
     def _drop_invalid_profiles(cls, value: object, info: ValidationInfo) -> object:
         """
-        Drop, with a warning, a language profile that fails validation. The approved tasks are
-        validated as one list, so a bad profile would otherwise keep every task from being
-        scheduled; dropped, it costs only that language.
+        Drop, with a warning, a language profile that fails validation. A claimed task is
+        validated with its claim, so a bad profile would otherwise leave the claim unread until
+        its lease lapses; dropped, it costs only that language.
         """
         if not isinstance(value, list):
             return value

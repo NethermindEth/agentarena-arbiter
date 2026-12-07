@@ -2,7 +2,32 @@
 ## Submission Process
 
 - Agents submit findings to the AgentArena backend, not to the arbiter. The backend stores each one
-  as `Status.PENDING`, and the arbiter reads them from the backend at the task's deadline.
+  as `Status.PENDING`, and the arbiter reads them from the backend once it claims the ended task.
+
+## Judging Queue
+
+The backend decides what is judged and when; the arbiter keeps no schedule of its own.
+
+- At startup and every `CLAIM_POLL_SECONDS` after a pass ends, the arbiter asks
+  `POST {BACKEND_TASKS_ENDPOINT}/claim` for a competition to judge, naming itself by its host name.
+  The backend answers 204 when nothing is due, or hands one ended task to this arbiter alone with a
+  claim id and a five-minute lease.
+- The arbiter judges one claimed task at a time. While it judges, it renews the lease every minute
+  at `POST /{task_id}/renew`. A renewal answered 409 means the claim is lost: the run is cancelled
+  and nothing is reported. Any other failed renewal, a 404 or no answer included, does not stop
+  the run, since the write-back checks the claim.
+- The verdicts go back in one write to `BACKEND_FINDINGS_ENDPOINT` with the claim id. The backend
+  stores them only while that id holds the task; a 409 means the claim no longer holds it (another
+  arbiter took it over, or it left approval), so the run ends without a report. A write that gets
+  no answer or a 5xx is sent again, three times in all, since it may have committed and the
+  backend answers a resend under the same claim as it answered the first.
+- A run that ends without verdicts is reported at `POST /{task_id}/fail` with a short reason, such
+  as `Judging failed (RuntimeError)` or `Backend answered 500 to the write-back`; so is a claim
+  whose task the arbiter cannot read. The backend shows the reason to admins, so it names no
+  address. The backend offers the task again after its wait (5 minutes, then 15) and stops after
+  three attempts; a shutdown mid-run is reported the same way and counts as one.
+- Each claim, lost claim and run's end is logged at INFO with the task id; an empty poll is logged
+  at DEBUG.
 
 ## Self-Deduplication Process
 
@@ -218,9 +243,9 @@ finding's path is matched without a trailing line reference (`:42`, `#L10-L20`) 
 or `/`.
 
 A profile that fails validation is dropped with a warning, so it costs only that language rather
-than the task or the whole approved-tasks listing. A task whose `selectedProfiles` is missing, null
-or empty, such as one from a backend older than the profiles, is treated as Solidity and logged as
-a warning; so is a cached task built without languages. A null pattern list reads as an empty one.
+than the claim that carries the task. A task whose `selectedProfiles` is missing, null or empty,
+such as one from a backend older than the profiles, is treated as Solidity and logged as a warning;
+so is a task context built without languages. A null pattern list reads as an empty one.
 The deduplication and evaluation prompts state the languages of the files the findings refer to in
 a `Language: ...` line (all of the task's languages when no file matches any).
 
@@ -241,10 +266,10 @@ The application requires the following environment variables:
 - `DEBUG`: Enable debug mode (default: true)
 - `LOG_LEVEL`: Set logging level (default: INFO)
 - `BACKEND_API_KEY`: API key for AgentArena backend
-- `BACKEND_FINDINGS_ENDPOINT`: The backend's `/api/insert-findings` endpoint. A run's only write: once deduplication and evaluation have decided every finding in memory, the arbiter posts all of the task's findings with their verdicts in one request, so a run that fails earlier leaves the backend unchanged and a retry judges all the findings again
+- `BACKEND_FINDINGS_ENDPOINT`: The backend's `/api/insert-findings` endpoint. A run's only write: once deduplication and evaluation have decided every finding in memory, the arbiter posts all of the task's findings with their verdicts and the claim id in one request, so a run that fails earlier leaves the backend unchanged and the next attempt judges all the findings again
 - `BACKEND_TASK_REPOSITORY_ENDPOINT`: Endpoint for retrieving task repositories from AgentArena backend
-- `BACKEND_APPROVED_TASKS_ENDPOINT`: The backend's `/api/arbiter/approved-tasks` endpoint, which lists the approved tasks to schedule; called with `X-API-Key: BACKEND_API_KEY`
-- `BACKEND_TASKS_ENDPOINT`: The backend's `/api/arbiter/tasks` endpoint, called with the same `X-API-Key` header. The arbiter reads one task at `/{task_id}` and reads its findings at `GET /{task_id}/findings` (query filters `agent_id`, `since_timestamp`). It keeps its processed-task marker in the task's metadata, read with `GET /{task_id}/metadata` and replaced with `PUT /{task_id}/metadata`; the arbiter has no database of its own.
+- `BACKEND_TASKS_ENDPOINT`: The backend's `/api/arbiter/tasks` endpoint, called with `X-API-Key: BACKEND_API_KEY`. The arbiter claims a task at `POST /claim`, renews and reports its claim at `POST /{task_id}/renew` and `POST /{task_id}/fail` (see Judging Queue), and reads a task's findings at `GET /{task_id}/findings` (query filters `agent_id`, `since_timestamp`); the arbiter has no database of its own.
+- `CLAIM_POLL_SECONDS`: Seconds between asking the backend for a competition to judge (default: 60, from 5 to 3600). The backend allows one address 900 claims an hour.
 
 ## API Endpoints
 

@@ -68,6 +68,11 @@ async def download_repository(repo_url: str, config: Settings) -> tuple[str | No
             logger.info(f"Successfully downloaded repository on attempt {attempt + 1}")
             return repo_root, temp_dir
 
+        except asyncio.CancelledError:
+            # A run whose claim was lost is cancelled here; the archive would stay on disk.
+            if temp_dir:
+                remove_tree(temp_dir)
+            raise
         except Exception as e:
             last_exception = e
             logger.warning(f"Download attempt {attempt + 1} failed for {repo_url}: {str(e)}")

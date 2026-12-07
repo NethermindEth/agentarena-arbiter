@@ -1,0 +1,72 @@
+{
+  "claim_id": "03314e14cd8c46588390b9b3b0cc0557",
+  "lease_seconds": 300,
+  "lease_ends_at": 1796666870,
+  "task": {
+    "taskId": "4ee5f9e9cbfc4882b1ff5a433c060ede",
+    "projectRepo": "https://github.com/code-423n4/2024-08-phi",
+    "title": "e2e-task-1796666353554-70f73c",
+    "description": "Audit of the Phi protocol's Cred contract (e2e-task-1796666353554-70f73c)",
+    "bounty": "2000",
+    "status": "approved",
+    "startTime": "1796666479",
+    "deadline": "1796666539",
+    "selectedBranch": "main",
+    "selectedFiles": [
+      "src/Cred.sol"
+    ],
+    "selectedProfiles": [
+      {
+        "slug": "solidity",
+        "name": "Solidity",
+        "color": "#aa6746",
+        "source_patterns": [
+          "**/*.sol"
+        ],
+        "excluded_patterns": [
+          "**/test/**",
+          "**/tests/**",
+          "**/script/**",
+          "**/scripts/**",
+          "**/mocks/**",
+          "**/*.t.sol",
+          "**/*.s.sol",
+          "lib/**",
+          "**/node_modules/**"
+        ]
+      }
+    ],
+    "selectedDocs": [],
+    "additionalLinks": [
+      "https://phiprotocol.xyz/"
+    ],
+    "additionalDocs": "",
+    "qaResponses": [
+      {
+        "question": "On what chains are the smart contracts going to be deployed?",
+        "answer": "Answer 1 for e2e-task-1796666353554-70f73c"
+      },
+      {
+        "question": "Are there any limitations on values set by admins (or other roles) in the codebase or in protocols you integrate with, including restrictions on array lengths?",
+        "answer": "Answer 2 for e2e-task-1796666353554-70f73c"
+      },
+      {
+        "question": "Is the codebase expected to comply with any specific ERCs, EIPs, or other standards?",
+        "answer": "Answer 3 for e2e-task-1796666353554-70f73c"
+      },
+      {
+        "question": "Are there any off-chain mechanisms involved in the protocol (e.g., keeper bots, arbitrage bots, etc.)? We assume these mechanisms will not misbehave, delay, or go offline unless otherwise specified.",
+        "answer": "Answer 4 for e2e-task-1796666353554-70f73c"
+      },
+      {
+        "question": "Any design choices you made that you would like to mention?",
+        "answer": "Answer 5 for e2e-task-1796666353554-70f73c"
+      },
+      {
+        "question": "Additional audit information?",
+        "answer": "Answer 6 for e2e-task-1796666353554-70f73c"
+      }
+    ],
+    "commitSha": "2465e04364b759c721f1a0aebace69920411f8aa"
+  }
+}
