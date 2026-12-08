@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from app.backend_api import auth_headers, new_client, task_url
+from app.backend_api import ClaimLostError, auth_headers, new_client, task_url
 from app.config import Settings
 from app.types import Task
 
@@ -25,10 +25,6 @@ class JudgingClaim(BaseModel):
 
     claim_id: str
     task: Task
-
-
-class ClaimLostError(Exception):
-    """The backend answered 409: this arbiter's claim no longer holds the task."""
 
 
 class UnreadableClaimError(Exception):
@@ -93,15 +89,12 @@ def _unreadable_claim(answer: Any) -> UnreadableClaimError | None:
     return UnreadableClaimError(task_id, claim_id)
 
 
-async def renew_lease(task_id: str, claim_id: str, config: Settings) -> bool:
+async def renew_lease(task_id: str, claim_id: str, config: Settings) -> None:
     """
     Run the claim's lease a full length from now.
 
-    Returns:
-        True while the claim holds the task; False when the backend answers 409, that it no
-        longer does
-
     Raises:
+        ClaimLostError: when the backend answers 409, as the claim no longer holds the task
         httpx.HTTPError: when the request fails or the backend answers with another error status,
             a 404 included: a proxy answers one too, and the write-back settles an unknown task
     """
@@ -112,11 +105,9 @@ async def renew_lease(task_id: str, claim_id: str, config: Settings) -> bool:
             headers=auth_headers(config),
         )
     if response.status_code == 409:
-        return False
+        raise ClaimLostError(f"Claim {claim_id} no longer holds task {task_id}")
 
     response.raise_for_status()
-
-    return True
 
 
 async def report_failure(task_id: str, claim_id: str, reason: str, config: Settings) -> None:

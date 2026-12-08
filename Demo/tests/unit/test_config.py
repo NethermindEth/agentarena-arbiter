@@ -31,3 +31,26 @@ def test_claim_poll_outside_its_bounds_is_refused(monkeypatch, seconds):
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_judging_timeout_defaults_to_three_hours(monkeypatch):
+    """A judging run is given three hours unless told otherwise."""
+    monkeypatch.delenv("JUDGING_TIMEOUT_SECONDS", raising=False)
+
+    assert Settings(_env_file=None).judging_timeout_seconds == 10800
+
+
+def test_judging_timeout_is_read_from_the_environment(monkeypatch):
+    """JUDGING_TIMEOUT_SECONDS sets the limit."""
+    monkeypatch.setenv("JUDGING_TIMEOUT_SECONDS", "600")
+
+    assert Settings(_env_file=None).judging_timeout_seconds == 600
+
+
+@pytest.mark.parametrize("seconds", ["0", "-1"])
+def test_judging_timeout_must_be_positive(monkeypatch, seconds):
+    """A limit that every run would pass at once does not load."""
+    monkeypatch.setenv("JUDGING_TIMEOUT_SECONDS", seconds)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

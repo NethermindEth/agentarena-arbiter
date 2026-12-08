@@ -69,15 +69,15 @@ class Task(BaseModel):
     additionalLinks: list[str] | None = []
     additionalDocs: str | None = None
     qaResponses: list[QAPair] | None = []
-    commitSha: str | None = None
 
     @field_validator("selectedProfiles", mode="before")
     @classmethod
     def _drop_invalid_profiles(cls, value: object, info: ValidationInfo) -> object:
         """
         Drop, with a warning, a language profile that fails validation. A claimed task is
-        validated with its claim, so a bad profile would otherwise leave the claim unread until
-        its lease lapses; dropped, it costs only that language.
+        validated with its claim, so a bad profile would otherwise make the claim unreadable and
+        reported as failed at once, spending one of the backend's three attempts; dropped, it
+        costs only that language.
         """
         if not isinstance(value, list):
             return value

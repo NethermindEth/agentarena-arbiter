@@ -8,14 +8,20 @@
 
 The backend decides what is judged and when; the arbiter keeps no schedule of its own.
 
-- At startup and every `CLAIM_POLL_SECONDS` after a pass ends, the arbiter asks
-  `POST {BACKEND_TASKS_ENDPOINT}/claim` for a competition to judge, naming itself by its host name.
-  The backend answers 204 when nothing is due, or hands one ended task to this arbiter alone with a
-  claim id and a five-minute lease.
+- At startup the arbiter asks `POST {BACKEND_TASKS_ENDPOINT}/claim` for a competition to judge,
+  naming itself by its host name. The backend answers 204 when nothing is due, or hands one ended
+  task to this arbiter alone with a claim id and a five-minute lease. After a pass that claimed a
+  task, whatever became of its run, the arbiter claims again at once, so a backlog drains one run
+  after another; after a pass that found nothing due, or whose claim call failed, it asks again
+  `CLAIM_POLL_SECONDS` later.
 - The arbiter judges one claimed task at a time. While it judges, it renews the lease every minute
   at `POST /{task_id}/renew`. A renewal answered 409 means the claim is lost: the run is cancelled
   and nothing is reported. Any other failed renewal, a 404 or no answer included, does not stop
   the run, since the write-back checks the claim.
+- A run still going `JUDGING_TIMEOUT_SECONDS` after it started (3 hours by default) is cancelled
+  and reported at `POST /{task_id}/fail` as `Judging ran past its limit of 10800 s`, so one hung
+  model call cannot hold the claim, and the arbiter, for good; the backend's wait and retry take
+  over as for any failed run.
 - The verdicts go back in one write to `BACKEND_FINDINGS_ENDPOINT` with the claim id. The backend
   stores them only while that id holds the task; a 409 means the claim no longer holds it (another
   arbiter took it over, or it left approval), so the run ends without a report. A write that gets
@@ -244,8 +250,8 @@ or `/`.
 
 A profile that fails validation is dropped with a warning, so it costs only that language rather
 than the claim that carries the task. A task whose `selectedProfiles` is missing, null or empty,
-such as one from a backend older than the profiles, is treated as Solidity and logged as a warning;
-so is a task context built without languages. A null pattern list reads as an empty one.
+such as one from a backend older than the profiles, is treated as Solidity and logged as a warning.
+A null pattern list reads as an empty one.
 The deduplication and evaluation prompts state the languages of the files the findings refer to in
 a `Language: ...` line (all of the task's languages when no file matches any).
 
@@ -269,7 +275,8 @@ The application requires the following environment variables:
 - `BACKEND_FINDINGS_ENDPOINT`: The backend's `/api/insert-findings` endpoint. A run's only write: once deduplication and evaluation have decided every finding in memory, the arbiter posts all of the task's findings with their verdicts and the claim id in one request, so a run that fails earlier leaves the backend unchanged and the next attempt judges all the findings again
 - `BACKEND_TASK_REPOSITORY_ENDPOINT`: Endpoint for retrieving task repositories from AgentArena backend
 - `BACKEND_TASKS_ENDPOINT`: The backend's `/api/arbiter/tasks` endpoint, called with `X-API-Key: BACKEND_API_KEY`. The arbiter claims a task at `POST /claim`, renews and reports its claim at `POST /{task_id}/renew` and `POST /{task_id}/fail` (see Judging Queue), and reads a task's findings at `GET /{task_id}/findings` (query filters `agent_id`, `since_timestamp`); the arbiter has no database of its own.
-- `CLAIM_POLL_SECONDS`: Seconds between asking the backend for a competition to judge (default: 60, from 5 to 3600). The backend allows one address 900 claims an hour.
+- `CLAIM_POLL_SECONDS`: Seconds between asking the backend for a competition to judge while nothing is due (default: 60, from 5 to 3600); after a judged task the arbiter claims again at once. The backend allows 900 claims an hour, counted per caller address, so every arbiter behind one address shares that limit: two arbiters polling at the 5-second floor would exceed it.
+- `JUDGING_TIMEOUT_SECONDS`: Seconds a judging run may take before it is cancelled and reported as failed (default: 10800, three hours; must be above 0). The longest run measured on staging took 53 minutes. The backend then offers the task again after its wait, as for any failed run (see Judging Queue).
 
 ## API Endpoints
 

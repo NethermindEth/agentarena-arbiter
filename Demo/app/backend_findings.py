@@ -14,8 +14,7 @@ import httpx
 from bson import ObjectId
 from pydantic_core import to_jsonable_python
 
-from app.backend_api import TIMEOUT_SECONDS, auth_headers, new_client, task_url
-from app.backend_judging import ClaimLostError
+from app.backend_api import TIMEOUT_SECONDS, ClaimLostError, auth_headers, new_client, task_url
 from app.config import Settings
 from app.models.finding_db import FindingDB
 
@@ -146,7 +145,9 @@ async def _send_results(payload: dict[str, Any], config: Settings) -> None:
             timeout=WRITE_BACK_TIMEOUT,
         )
     if response.status_code == 409:
-        raise ClaimLostError(payload["task_id"])
+        raise ClaimLostError(
+            f"Claim {payload['claim_id']} no longer holds task {payload['task_id']}"
+        )
 
     response.raise_for_status()
 

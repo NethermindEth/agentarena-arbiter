@@ -3,6 +3,7 @@ Pytest configuration and shared fixtures.
 """
 
 import asyncio
+import tempfile
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -10,9 +11,16 @@ import httpx
 import pytest
 from bson import ObjectId
 
+from app.config import Settings
 from app.models.finding_db import Severity, Status
 from app.types import Task, TaskCache, default_languages
-from tests.fake_backend import API_KEY, FINDINGS_ENDPOINT, TASKS_ENDPOINT, FakeBackend
+from tests.fake_backend import (
+    API_KEY,
+    FINDINGS_ENDPOINT,
+    REPOSITORY_ENDPOINT,
+    TASKS_ENDPOINT,
+    FakeBackend,
+)
 
 
 @pytest.fixture
@@ -29,7 +37,6 @@ def create_sample_task(
     description: str = "A task for testing",
     start_time: str = "1735689600",  # 2025-01-01 00:00:00 UTC
     deadline: str = "1893456000",  # 2030-01-01 00:00:00 UTC
-    commit_sha: str = "abc123",
 ) -> Task:
     """Create a sample task for testing with customizable parameters."""
     return Task(
@@ -47,7 +54,6 @@ def create_sample_task(
         additionalLinks=[],
         additionalDocs=None,
         qaResponses=[],
-        commitSha=commit_sha,
     )
 
 
@@ -179,10 +185,37 @@ def fake_backend():
 
 
 @pytest.fixture
-def backend_config():
-    """Settings naming the FakeBackend's endpoints and key."""
-    config = Mock()
-    config.backend_tasks_endpoint = TASKS_ENDPOINT
-    config.backend_findings_endpoint = FINDINGS_ENDPOINT
-    config.backend_api_key = API_KEY
-    return config
+def backend_config() -> Settings:
+    """
+    Settings naming the FakeBackend's endpoints and key, with placeholder model settings, as no
+    test reaches a model. No `.env` file is read and every setting a test depends on is given
+    here, so the developer's environment cannot change them.
+    """
+    return Settings(
+        _env_file=None,
+        litellm_server_url="http://litellm.test",
+        litellm_api_key=API_KEY,
+        backend_api_key=API_KEY,
+        backend_findings_endpoint=FINDINGS_ENDPOINT,
+        backend_task_repository_endpoint=REPOSITORY_ENDPOINT,
+        backend_tasks_endpoint=TASKS_ENDPOINT,
+        judging_timeout_seconds=10800.0,
+    )
+
+
+@pytest.fixture
+def run_config(backend_config, monkeypatch) -> Settings:
+    """Point the judging run, which reads the global settings, at the FakeBackend."""
+    from app import judging_run
+
+    monkeypatch.setattr(judging_run, "config", backend_config)
+    return backend_config
+
+
+@pytest.fixture
+def temp_root(tmp_path, monkeypatch):
+    """Point every temporary directory the code under test creates at an empty folder."""
+    root = tmp_path / "temp"
+    root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    return root

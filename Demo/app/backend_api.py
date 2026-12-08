@@ -9,6 +9,10 @@ from app.config import Settings
 TIMEOUT_SECONDS = 20.0
 
 
+class ClaimLostError(Exception):
+    """The backend answered 409: this arbiter's claim no longer holds the task."""
+
+
 def new_client() -> httpx.AsyncClient:
     """Return a client for one call to the backend; the caller closes it."""
     return httpx.AsyncClient(timeout=TIMEOUT_SECONDS)

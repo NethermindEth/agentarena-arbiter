@@ -4,31 +4,21 @@ Tests real behavior with actual HTTP servers and file system operations.
 """
 
 import io
-import shutil
-import tempfile
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from unittest.mock import patch
 
 import pytest
 
 from app.types import TaskCache
-
-
-@pytest.fixture
-def test_data_dir():
-    """Create and cleanup test data directory."""
-    temp_dir = tempfile.mkdtemp()
-    yield temp_dir
-    shutil.rmtree(temp_dir, ignore_errors=True)
+from tests.fake_backend import API_KEY
 
 
 class MockHTTPHandler(BaseHTTPRequestHandler):
     """Test HTTP handler for mock server."""
 
     def do_GET(self):
-        if self.path.startswith("/repo/") and self.headers.get("X-API-Key") == "test_key":
+        if self.path.startswith("/repo/") and self.headers.get("X-API-Key") == API_KEY:
             # Serve a real ZIP containing selected files so the app can extract and read them
             buffer = io.BytesIO()
             with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -72,7 +62,9 @@ def mock_http_server():
 class TestFetchTaskDataIntegration:
     """Integration tests for fetch_task_data with real HTTP communication and file operations."""
 
-    async def test_fetch_task_data_with_real_http_server(self, mock_http_server, test_data_dir):
+    async def test_fetch_task_data_with_real_http_server(
+        self, mock_http_server, backend_config, temp_root, monkeypatch
+    ):
         """Test fetch_task_data with real HTTP server."""
         from app import judging_run
         from tests.conftest import create_sample_task
@@ -81,66 +73,15 @@ class TestFetchTaskDataIntegration:
             task_id="TEST123", description="A task for integration testing"
         )
 
-        with patch("app.judging_run.config") as mock_config:
-            mock_config.backend_task_repository_endpoint = f"{mock_http_server}/repo"
-            mock_config.backend_api_key = "test_key"
-            mock_config.data_dir = test_data_dir
-
-            result = await judging_run.fetch_task_data(sample_task)
-
-            # Verify task cache was created successfully
-            assert isinstance(result, TaskCache)
-            assert result.taskId == "TEST123"
-            assert result.selectedFilesContent
-            assert "contract Vault { function withdraw() public {} }" in result.selectedFilesContent
-
-    async def test_fetch_task_data_directory_creation(self, mock_http_server):
-        """Test that fetch_task_data creates data directories as needed."""
-        import os
-
-        from app import judging_run
-        from tests.conftest import create_sample_task
-
-        sample_task = create_sample_task(
-            task_id="TEST123", description="A task for integration testing"
+        server_config = backend_config.model_copy(
+            update={"backend_task_repository_endpoint": f"{mock_http_server}/repo"}
         )
+        monkeypatch.setattr(judging_run, "config", server_config)
 
-        with tempfile.TemporaryDirectory() as temp_dir:
-            # Use nested directory that doesn't exist
-            data_dir = f"{temp_dir}/nested/cache_data"
+        result = await judging_run.fetch_task_data(sample_task)
 
-            # Verify the directory doesn't exist initially
-            assert not os.path.exists(data_dir)
-
-            with patch("app.judging_run.config") as mock_config:
-                mock_config.backend_task_repository_endpoint = f"{mock_http_server}/repo"
-                mock_config.backend_api_key = "test_key"
-                mock_config.data_dir = data_dir
-
-                result = await judging_run.fetch_task_data(sample_task)
-
-                # Verify the data directory was created
-                assert os.path.exists(data_dir)
-                assert os.path.isdir(data_dir)
-
-                # Verify task repository was stored
-                repo_dir = os.path.join(data_dir, "repo_TEST123")
-                assert os.path.exists(repo_dir)
-                assert os.path.isdir(repo_dir)
-
-                # Verify the selected file exists in the repository
-                contracts_file = os.path.join(repo_dir, "contracts", "Vault.sol")
-                assert os.path.exists(contracts_file)
-
-                # Verify the file content matches what we put in the mock ZIP
-                with open(contracts_file) as f:
-                    content = f.read()
-                    assert "contract Vault { function withdraw() public {} }" in content
-
-                # Verify result contains processed content
-                assert result is not None
-                assert result.selectedFilesContent
-                assert (
-                    "contract Vault { function withdraw() public {} }"
-                    in result.selectedFilesContent
-                )
+        # Verify task cache was created successfully
+        assert isinstance(result, TaskCache)
+        assert result.taskId == "TEST123"
+        assert result.selectedFilesContent
+        assert "contract Vault { function withdraw() public {} }" in result.selectedFilesContent

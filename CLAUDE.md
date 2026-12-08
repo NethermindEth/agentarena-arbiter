@@ -56,8 +56,10 @@ in `.github/workflows/ci-tests.yaml`.
   posts the judged findings with the claim id in one request to `BACKEND_FINDINGS_ENDPOINT`; a 409
   there means the claim no longer holds the task. Both LLM stages set verdicts on the in-memory
   findings only; that post is the run's only write, so a failed run leaves the backend unchanged.
-  `app/backend_api.py` holds the URL, header and client pieces the backend clients share.
-- **`app/task_utils.py`**: downloads and extracts the task repository from the backend.
+  `app/backend_api.py` holds the URL, header and client pieces the backend clients share, and
+  `ClaimLostError`, which a 409 from a renewal or the write-back raises.
+- **`app/task_utils.py`**: downloads the task repository from the backend and reads the selected
+  files and docs.
 - **`app/config.py`**: pydantic-settings; `BACKEND_API_KEY` is the shared secret in both
   directions.
 

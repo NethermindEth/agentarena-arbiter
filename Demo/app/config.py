@@ -79,7 +79,15 @@ class Settings(BaseSettings):
         le=3600,
         description="Seconds between asking the backend for a competition to judge",
     )
-    data_dir: str = "task_data"  # Hardcoded value - helps with gitignore
+    # Long enough for a large competition, while a hung model call frees the arbiter the same day.
+    judging_timeout_seconds: float = Field(
+        10800.0,
+        gt=0,
+        description=(
+            "Seconds a judging run may take before it is cancelled and reported as failed, so the"
+            " backend offers the task again after its wait"
+        ),
+    )
 
 
 # Load environment variables

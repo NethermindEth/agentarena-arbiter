@@ -6,7 +6,6 @@ the read-only findings route.
 import asyncio
 import contextlib
 import logging
-import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -41,7 +40,6 @@ async def lifespan(_app: FastAPI):
             config,
             poll_seconds=config.claim_poll_seconds,
             sleep=asyncio.sleep,
-            clock=time.monotonic,
         )
     )
     logger.info(f"Started the judging loop, polling every {config.claim_poll_seconds:.0f} s")

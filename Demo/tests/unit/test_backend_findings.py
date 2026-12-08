@@ -1,5 +1,5 @@
 """
-Unit tests for the finding writes through the backend's arbiter API.
+Unit tests for the finding reads and the write-back through the backend's arbiter API.
 """
 
 from datetime import UTC, datetime
@@ -8,32 +8,20 @@ import httpx
 import pytest
 from bson import ObjectId
 
+from app import backend_findings
+from app.backend_api import ClaimLostError
 from app.backend_findings import fetch_findings, post_results
 from app.models.finding_db import FindingDB, Status
-from app.models.finding_input import Finding, Severity
-from tests.fake_backend import API_KEY, TASKS_ENDPOINT
+from app.models.finding_input import Severity
+from tests.fake_backend import API_KEY, TASKS_ENDPOINT, SentRequest, listed_finding
 
-FINDING = Finding(
-    title="Reentrancy", description="withdraw", severity=Severity.HIGH, file_paths=["a.sol"]
-)
+WRITE_BACK_PATH = "/api/insert-findings"
 
 
-def stored_json(finding_id: ObjectId, **overrides) -> dict:
-    """A finding as the backend's findings listing returns it."""
-    now = "2026-01-02T00:00:00Z"
-    return {
-        **FINDING.model_dump(mode="json"),
-        "_id": str(finding_id),
-        "agent_id": "agent-1",
-        "status": "pending",
-        "duplicateOf": None,
-        "deduplication_comment": None,
-        "evaluated_severity": None,
-        "evaluation_comment": None,
-        "created_at": now,
-        "updated_at": now,
-        **overrides,
-    }
+@pytest.fixture
+def no_resend_wait(monkeypatch):
+    """Resend a write-back at once."""
+    monkeypatch.setattr(backend_findings, "WRITE_BACK_RETRY_SECONDS", 0)
 
 
 @pytest.mark.asyncio
@@ -44,7 +32,7 @@ class TestFetchFindings:
         fake_backend.answer(
             "GET",
             "/api/arbiter/tasks/task%2F1/findings",
-            httpx.Response(200, json=[stored_json(finding_id)]),
+            httpx.Response(200, json=[listed_finding(finding_id)]),
         )
 
         findings = await fetch_findings("task/1", backend_config)
@@ -93,11 +81,11 @@ class TestFetchFindings:
 
 
 @pytest.mark.asyncio
-class TestPostResults:
+class TestWriteBack:
     @staticmethod
     def judged() -> FindingDB:
         finding_id = ObjectId()
-        finding = FindingDB.model_validate({**stored_json(finding_id), "_id": finding_id})
+        finding = FindingDB.model_validate({**listed_finding(finding_id), "_id": finding_id})
         finding.status = Status.SIMILAR_VALID
         finding.duplicateOf = "other"
         finding.deduplication_comment = "Same bug"
@@ -107,7 +95,7 @@ class TestPostResults:
 
     async def test_every_finding_goes_in_one_post(self, fake_backend, backend_config):
         """The whole task is one request carrying each finding's verdict as JSON."""
-        fake_backend.answer("POST", "/api/insert-findings", httpx.Response(200, json=2))
+        fake_backend.answer("POST", WRITE_BACK_PATH, httpx.Response(200, json=2))
         findings = [self.judged(), self.judged()]
 
         await post_results("task-1", findings, backend_config, claim_id="c-1")
@@ -130,6 +118,65 @@ class TestPostResults:
             "evaluation_comment": "Valid",
             "created_at": None,
         }
+
+    async def test_write_back_carries_the_claim_id(self, fake_backend, backend_config):
+        """The verdicts go once, under the claim, with a read timeout past the backend's 30 s."""
+        fake_backend.answer("POST", WRITE_BACK_PATH, httpx.Response(200, json=0))
+
+        await post_results("task-1", [], backend_config, claim_id="c-1")
+
+        assert fake_backend.sent == [
+            SentRequest(
+                method="POST",
+                path=WRITE_BACK_PATH,
+                params={},
+                api_key=API_KEY,
+                body={"task_id": "task-1", "claim_id": "c-1", "findings": []},
+                read_timeout=45.0,
+            )
+        ]
+
+    async def test_conflict_raises_claim_lost(self, fake_backend, backend_config):
+        """A 409 means the claim no longer holds the task, so nothing was stored and none resent."""
+        fake_backend.answer("POST", WRITE_BACK_PATH, httpx.Response(409))
+
+        with pytest.raises(ClaimLostError):
+            await post_results("task-1", [], backend_config, claim_id="c-1")
+        assert len(fake_backend.sent) == 1
+
+    @pytest.mark.parametrize(
+        "first_answer",
+        [httpx.Response(503), httpx.ReadTimeout("no answer")],
+        ids=["5xx", "timeout"],
+    )
+    async def test_unanswered_write_back_is_resent(
+        self, fake_backend, backend_config, no_resend_wait, first_answer
+    ):
+        """A write-back that may have committed is sent again under the same claim."""
+        fake_backend.answer("POST", WRITE_BACK_PATH, first_answer, httpx.Response(200, json=0))
+
+        await post_results("task-1", [], backend_config, claim_id="c-1")
+
+        bodies = [sent.body for sent in fake_backend.requests_to("POST", WRITE_BACK_PATH)]
+        assert bodies == [{"task_id": "task-1", "claim_id": "c-1", "findings": []}] * 2
+
+    async def test_write_back_gives_up_after_its_attempts(
+        self, fake_backend, backend_config, no_resend_wait
+    ):
+        """The last attempt's error ends the run."""
+        fake_backend.answer("POST", WRITE_BACK_PATH, *[httpx.Response(500)] * 3)
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await post_results("task-1", [], backend_config, claim_id="c-1")
+        assert len(fake_backend.sent) == backend_findings.WRITE_BACK_ATTEMPTS
+
+    async def test_client_error_is_not_resent(self, fake_backend, backend_config, no_resend_wait):
+        """A 4xx other than 409 would get the same answer again."""
+        fake_backend.answer("POST", WRITE_BACK_PATH, httpx.Response(422))
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await post_results("task-1", [], backend_config, claim_id="c-1")
+        assert len(fake_backend.sent) == 1
 
 
 def test_timestamp_offset_survives_query_encoding():

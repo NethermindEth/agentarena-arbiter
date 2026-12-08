@@ -1,94 +1,137 @@
 """
-The judging loop against stand-ins for the backend's judging queue and, where a test needs the
-real run, for the two model stages.
+The judging loop against the FakeBackend, through the real judging queue and findings clients;
+where a test needs the real run, only its two model stages are stand-ins.
 """
 
 import asyncio
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
+from bson import ObjectId
 
-from app import judging_loop, judging_run
-from app.backend_judging import ClaimLostError, JudgingClaim, UnreadableClaimError
-from app.config import config
-from app.judging_loop import (
-    RENEW_INTERVAL_SECONDS,
-    SHUTDOWN_REASON,
-    UNREADABLE_CLAIM_REASON,
-    JudgingFailure,
+from app import backend_findings, judging_loop, judging_run
+from app.backend_findings import WRITE_BACK_ATTEMPTS
+from app.config import Settings
+from app.judging_loop import RENEW_INTERVAL_SECONDS, SHUTDOWN_REASON, UNREADABLE_CLAIM_REASON
+from app.types import Task
+from tests.fake_backend import (
+    API_KEY,
+    RECORDED_CLAIM,
+    REPOSITORY_PATH,
+    FakeBackend,
+    listed_finding,
+    repository_zip,
 )
-from tests.conftest import create_sample_task
 
 HOLDER = "arbiter-0"
 # Unlike the default, which equals the renewal interval, so FakeTime tells the two sleeps apart.
 POLL_SECONDS = 45.0
-TASK = create_sample_task(task_id="task-1")
-CLAIM = JudgingClaim(claim_id="claim-1", task=TASK)
+TASK = Task.model_validate(RECORDED_CLAIM["task"])
+CLAIM_ID = RECORDED_CLAIM["claim_id"]
+CLAIM_PATH = "/api/arbiter/tasks/claim"
+RENEW_PATH = f"/api/arbiter/tasks/{TASK.taskId}/renew"
+FAIL_PATH = f"/api/arbiter/tasks/{TASK.taskId}/fail"
+FINDINGS_PATH = f"/api/arbiter/tasks/{TASK.taskId}/findings"
+TASK_REPOSITORY_PATH = f"{REPOSITORY_PATH}/{TASK.taskId}"
+WRITE_BACK_PATH = "/api/insert-findings"
+# What the backend receives from a run that claims a task and writes its verdicts back.
+JUDGED_TASK = [CLAIM_PATH, FINDINGS_PATH, TASK_REPOSITORY_PATH, WRITE_BACK_PATH]
+POLL = "poll sleep"
+
+
+def claim_answer() -> httpx.Response:
+    """The backend handing this arbiter the recorded claim."""
+    return httpx.Response(200, json=RECORDED_CLAIM)
+
+
+def unreadable_claim_answer() -> httpx.Response:
+    """The recorded claim with a task this arbiter cannot read."""
+    task = {**RECORDED_CLAIM["task"], "selectedFiles": 7}
+    return httpx.Response(200, json={**RECORDED_CLAIM, "task": task})
 
 
 class FakeTime:
     """
-    The loop's injected sleep and clock.
+    The loop's injected sleep.
 
-    A poll sleep is recorded and returns at once; the `polls`-th one raises CancelledError, as a
-    shutdown would, which ends the loop. A renewal sleep advances the clock a minute while that
-    keeps it at or before `renew_until`, and otherwise waits until the run cancels it;
-    `renewed_until` is set once the clock reaches `renew_until`.
+    A poll sleep returns at once and notes how many requests the backend had received when it
+    started, which places it among them in `timeline`; the `polls`-th one raises CancelledError, as
+    a shutdown would, which ends the loop. The first `renewals` renewal sleeps return at once;
+    the next one comes after every renewal has had its answer, so it sets `renewals_answered` and
+    waits until the run cancels it. A deadline sleep returns at once when `deadline_passes`, and
+    otherwise waits until the pass cancels it. The three sleeps are told apart by their length.
     """
 
-    def __init__(self, events: list[str], *, polls: int, renew_until: float = 0.0):
-        self.now = 0.0
-        self.events = events
+    def __init__(
+        self,
+        backend: FakeBackend,
+        config: Settings,
+        *,
+        polls: int,
+        renewals: int = 0,
+        deadline_passes: bool = False,
+    ):
+        self.backend = backend
+        self.judging_timeout = config.judging_timeout_seconds
+        assert len({POLL_SECONDS, RENEW_INTERVAL_SECONDS, self.judging_timeout}) == 3, (
+            "FakeTime tells the poll, renewal and deadline sleeps apart by their length"
+        )
         self.polls = polls
-        self.renew_until = renew_until
-        self.poll_sleeps: list[float] = []
-        self.renewed_until = asyncio.Event()
+        self.renewals = renewals
+        self.deadline_passes = deadline_passes
+        self.requests_before_polls: list[int] = []
+        self.renewals_answered = asyncio.Event()
+        self.deadlines_started = 0
+        self.deadlines_cancelled = 0
 
     async def sleep(self, seconds: float) -> None:
         if seconds == POLL_SECONDS:
-            self.events.append("sleep")
-            self.poll_sleeps.append(seconds)
-            if len(self.poll_sleeps) == self.polls:
+            self.requests_before_polls.append(len(self.backend.sent))
+            if len(self.requests_before_polls) == self.polls:
                 raise asyncio.CancelledError
             return
 
+        if seconds == self.judging_timeout:
+            await self._deadline()
+            return
+
         assert seconds == RENEW_INTERVAL_SECONDS
-        if self.now + seconds > self.renew_until:
+        if self.renewals == 0:
+            self.renewals_answered.set()
             await asyncio.Event().wait()
-        self.now += seconds
-        if self.now == self.renew_until:
-            self.renewed_until.set()
-        await asyncio.sleep(0)
+        self.renewals -= 1
 
-    def clock(self) -> float:
-        return self.now
+    def timeline(self) -> list[str]:
+        """The paths the backend received and the poll sleeps, in the order they happened."""
+        entries = [sent.path for sent in self.backend.sent]
+        # Latest first, so each insertion leaves the positions of the earlier ones in place.
+        for received in reversed(self.requests_before_polls):
+            entries.insert(received, POLL)
+
+        return entries
+
+    async def _deadline(self) -> None:
+        self.deadlines_started += 1
+        if self.deadline_passes:
+            return
+
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.deadlines_cancelled += 1
+            raise
 
 
 @pytest.fixture
-def events() -> list[str]:
-    """The order of claims and poll sleeps, as one list."""
-    return []
-
-
-@pytest.fixture
-def backend(events):
-    """The judging queue's client calls, patched: nothing due, every renewal holds."""
-
-    async def record_claim(*_args):
-        events.append("claim")
-        return backend_claims.pop(0) if backend_claims else None
-
-    backend_claims: list = []
-    with (
-        patch("app.judging_loop.claim_task", new_callable=AsyncMock) as claim,
-        patch("app.judging_loop.renew_lease", new_callable=AsyncMock, return_value=True) as renew,
-        patch("app.judging_loop.report_failure", new_callable=AsyncMock) as report,
-    ):
-        claim.side_effect = record_claim
-        yield SimpleNamespace(claims=backend_claims, claim=claim, renew=renew, report=report)
+def backend(fake_backend):
+    """The FakeBackend with nothing due, every renewal holding and every failure report taken."""
+    fake_backend.answer_every("POST", CLAIM_PATH, httpx.Response(204))
+    fake_backend.answer_every("POST", RENEW_PATH, httpx.Response(200, json={}))
+    fake_backend.answer_every("POST", FAIL_PATH, httpx.Response(204))
+    return fake_backend
 
 
 def loop_records(caplog) -> list[logging.LogRecord]:
@@ -96,205 +139,314 @@ def loop_records(caplog) -> list[logging.LogRecord]:
     return [r for r in caplog.records if r.name == "app.judging_loop"]
 
 
-async def run_loop(judge, time: FakeTime) -> None:
+def failure_reports(backend: FakeBackend) -> list[str]:
+    """The reasons the backend received at the claimed task's fail route, each under the claim."""
+    reports = [sent.body for sent in backend.requests_to("POST", FAIL_PATH)]
+    assert all(report["claim_id"] == CLAIM_ID for report in reports)
+
+    return [report["reason"] for report in reports]
+
+
+async def run_loop(judge, config: Settings, time: FakeTime) -> None:
     """Run the loop until FakeTime ends it."""
     with pytest.raises(asyncio.CancelledError):
-        await judging_loop.run(
-            HOLDER, judge, config, poll_seconds=POLL_SECONDS, sleep=time.sleep, clock=time.clock
-        )
+        await judging_loop.run(HOLDER, judge, config, poll_seconds=POLL_SECONDS, sleep=time.sleep)
+
+
+class RecordedRun:
+    """A judging run that ends at once, recording the task and the claim id it was given."""
+
+    def __init__(self):
+        self.given: list[tuple[Task, str]] = []
+
+    async def __call__(self, task, claim_id):
+        self.given.append((task, claim_id))
 
 
 class BlockedRun:
-    """A judging run that waits until released, recording whether it was cancelled."""
+    """A judging run, or a stage of one, that waits until released, recording a cancellation."""
 
     def __init__(self):
         self.started = asyncio.Event()
         self.release = asyncio.Event()
         self.cancelled = False
-        self.completed = False
 
-    async def __call__(self, task, claim_id):
+    async def __call__(self, *_args):
         self.started.set()
         try:
             await self.release.wait()
         except asyncio.CancelledError:
             self.cancelled = True
             raise
-        self.completed = True
 
 
 @pytest.fixture
-def stubbed_run(sample_task_cache, sample_findings):
+def stubbed_run(backend, run_config, temp_root, monkeypatch):
     """
-    The real judging run, with the backend reads, both model stages and the write-back
-    replaced by stand-ins.
+    The real judging run on the FakeBackend, which lists two findings, serves the repository and
+    takes the write-back; both model stages are stand-ins, and a write-back is resent at once.
     """
+    finding_ids = [str(ObjectId()), str(ObjectId())]
+    listing = [
+        listed_finding(finding_id, file_paths=["src/Cred.sol"]) for finding_id in finding_ids
+    ]
+    backend.answer_every("GET", FINDINGS_PATH, httpx.Response(200, json=listing))
+    archive = repository_zip({"src/Cred.sol": "contract Cred {}"})
+    backend.answer_every("GET", TASK_REPOSITORY_PATH, httpx.Response(200, content=archive))
+    backend.answer_every("POST", WRITE_BACK_PATH, httpx.Response(200, json=len(listing)))
+    monkeypatch.setattr(backend_findings, "WRITE_BACK_RETRY_SECONDS", 0)
     with (
-        patch(
-            "app.judging_run.fetch_findings", new_callable=AsyncMock, return_value=sample_findings
-        ),
-        patch(
-            "app.judging_run.fetch_task_data",
-            new_callable=AsyncMock,
-            return_value=sample_task_cache,
-        ) as fetch_task_data,
         patch.object(
             judging_run.deduplicator, "process_findings", new_callable=AsyncMock
         ) as deduplicate,
         patch.object(
             judging_run.evaluator, "evaluate_all_findings", new_callable=AsyncMock
         ) as evaluate,
-        patch("app.judging_run.post_results", new_callable=AsyncMock) as post,
     ):
         deduplicate.return_value = {
             "deduplication": {"duplicate_relationships": []},
-            "summary": {"originals_found": 3, "duplicates_found": 0},
+            "summary": {"originals_found": 2, "duplicates_found": 0},
         }
         evaluate.return_value = {
-            "application_results": {"valid_count": 3, "disputed_count": 0, "failed_count": 0}
+            "application_results": {"valid_count": 2, "disputed_count": 0, "failed_count": 0}
         }
         yield SimpleNamespace(
             judge=judging_run.process_task,
-            fetch_task_data=fetch_task_data,
+            finding_ids=finding_ids,
+            deduplicate=deduplicate,
             evaluate=evaluate,
-            post=post,
         )
 
 
 @pytest.mark.asyncio
 class TestPolling:
-    async def test_idle_loop_polls_each_interval(self, backend, events, caplog):
+    async def test_idle_loop_polls_each_interval(self, backend, backend_config, caplog):
         """With nothing due, the loop claims at startup and once per interval, and judges nothing."""
-        judge = AsyncMock()
-        time = FakeTime(events, polls=3)
+        judge = RecordedRun()
+        time = FakeTime(backend, backend_config, polls=3)
 
         with caplog.at_level(logging.DEBUG, logger="app.judging_loop"):
-            await run_loop(judge, time)
+            await run_loop(judge, backend_config, time)
 
-        assert events == ["claim", "sleep"] * 3
-        assert backend.claim.await_args_list == [call(HOLDER, config)] * 3
-        assert time.poll_sleeps == [POLL_SECONDS] * 3
-        judge.assert_not_called()
+        assert time.timeline() == [CLAIM_PATH, POLL] * 3
+        assert [(sent.body, sent.api_key) for sent in backend.sent] == [
+            ({"holder": HOLDER}, API_KEY)
+        ] * 3
+        assert judge.given == []
         # An empty poll is logged below INFO.
         assert [r.levelno for r in loop_records(caplog)] == [logging.DEBUG] * 3
 
-    async def test_failed_claim_call_does_not_stop_the_loop(self, backend, events, caplog):
+    async def test_failed_claim_call_does_not_stop_the_loop(self, backend, backend_config, caplog):
         """A claim that cannot reach the backend, or that it refuses, is logged and asked again."""
-        request = httpx.Request("POST", "http://backend.test/api/arbiter/tasks/claim")
-        backend.claim.side_effect = [
-            httpx.ConnectError("refused", request=request),
-            httpx.HTTPStatusError("500", request=request, response=httpx.Response(500)),
-            None,
-        ]
-        time = FakeTime(events, polls=3)
+        backend.answer("POST", CLAIM_PATH, httpx.ConnectError("refused"), httpx.Response(500))
+        time = FakeTime(backend, backend_config, polls=3)
 
         with caplog.at_level(logging.INFO, logger="app.judging_loop"):
-            await run_loop(AsyncMock(), time)
+            await run_loop(RecordedRun(), backend_config, time)
 
-        assert backend.claim.await_count == 3
-        assert time.poll_sleeps == [POLL_SECONDS] * 3
+        assert time.timeline() == [CLAIM_PATH, POLL] * 3
         assert [r.levelno for r in loop_records(caplog)] == [logging.ERROR] * 2
 
 
 @pytest.mark.asyncio
 class TestJudging:
+    async def test_backlog_is_claimed_without_a_poll_sleep(self, backend, backend_config):
+        """After a pass that claimed a task the loop claims again at once; an empty one waits."""
+        backend.answer("POST", CLAIM_PATH, claim_answer(), claim_answer())
+        time = FakeTime(backend, backend_config, polls=1)
+
+        await run_loop(RecordedRun(), backend_config, time)
+
+        assert time.timeline() == [CLAIM_PATH, CLAIM_PATH, CLAIM_PATH, POLL]
+
+    async def test_run_within_the_deadline_is_not_affected(self, backend, backend_config):
+        """A run that ends before the deadline is judged as usual, and its deadline ends with it."""
+        backend.answer("POST", CLAIM_PATH, claim_answer())
+        judge = RecordedRun()
+        time = FakeTime(backend, backend_config, polls=1)
+
+        await judging_loop.judge_next(HOLDER, judge, backend_config, sleep=time.sleep)
+
+        assert judge.given == [(TASK, CLAIM_ID)]
+        assert failure_reports(backend) == []
+        assert time.deadlines_started == 1
+        assert time.deadlines_cancelled == 1
+
+    async def test_run_ending_with_the_deadline_is_judged(self, backend, backend_config):
+        """When the run ends in the same turn the deadline passes, the run's outcome wins."""
+        backend.answer("POST", CLAIM_PATH, claim_answer())
+        judge = RecordedRun()
+        time = FakeTime(backend, backend_config, polls=1, deadline_passes=True)
+
+        await judging_loop.judge_next(HOLDER, judge, backend_config, sleep=time.sleep)
+
+        assert judge.given == [(TASK, CLAIM_ID)]
+        assert failure_reports(backend) == []
+        # The deadline was not cancelled: it had passed by the time the pass looked.
+        assert time.deadlines_started == 1
+        assert time.deadlines_cancelled == 0
+
+    async def test_run_past_the_deadline_is_cancelled_and_reported(self, backend, backend_config):
+        """A run held past the deadline is cancelled and reported once, and the loop goes on."""
+        backend.answer("POST", CLAIM_PATH, claim_answer())
+        run = BlockedRun()
+        time = FakeTime(backend, backend_config, polls=1, deadline_passes=True)
+
+        await run_loop(run, backend_config, time)
+
+        assert run.cancelled
+        limit = backend_config.judging_timeout_seconds
+        assert failure_reports(backend) == [f"Judging ran past its limit of {limit:.0f} s"]
+        assert time.timeline() == [CLAIM_PATH, FAIL_PATH, CLAIM_PATH, POLL]
+
     async def test_claimed_task_is_judged_and_written_with_its_claim(
-        self, backend, events, stubbed_run, sample_findings, caplog
+        self, backend, backend_config, stubbed_run, caplog
     ):
         """A claim is logged, judged by the real run and written back once with its claim id."""
-        backend.claims.append(CLAIM)
-        time = FakeTime(events, polls=2)
+        backend.answer("POST", CLAIM_PATH, claim_answer())
+        time = FakeTime(backend, backend_config, polls=1)
 
         with caplog.at_level(logging.INFO, logger="app.judging_loop"):
-            await run_loop(stubbed_run.judge, time)
+            await run_loop(stubbed_run.judge, backend_config, time)
 
-        stubbed_run.post.assert_awaited_once()
-        assert stubbed_run.post.await_args.args[:2] == ("task-1", sample_findings)
-        assert stubbed_run.post.await_args.kwargs["claim_id"] == "claim-1"
-        assert events == ["claim", "sleep", "claim", "sleep"]
-        backend.report.assert_not_called()
+        assert time.timeline() == [*JUDGED_TASK, CLAIM_PATH, POLL]
+        [write_back] = backend.requests_to("POST", WRITE_BACK_PATH)
+        assert (write_back.body["task_id"], write_back.body["claim_id"]) == (TASK.taskId, CLAIM_ID)
+        assert [finding["id"] for finding in write_back.body["findings"]] == stubbed_run.finding_ids
+        assert failure_reports(backend) == []
         # One INFO line when the task is claimed and one when its run ends, each naming it.
         info = [r.getMessage() for r in loop_records(caplog) if r.levelno == logging.INFO]
         assert len(info) == 2
-        assert all("task-1" in message and "claim-1" in message for message in info)
+        assert all(TASK.taskId in message and CLAIM_ID in message for message in info)
 
-    async def test_one_task_is_judged_at_a_time(self, backend, events):
+    async def test_one_task_is_judged_at_a_time(self, backend, backend_config):
         """The loop does not claim again while a run is in progress."""
-        backend.claims.append(CLAIM)
+        backend.answer("POST", CLAIM_PATH, claim_answer())
         run = BlockedRun()
-        time = FakeTime(events, polls=2)
+        time = FakeTime(backend, backend_config, polls=1)
         loop = asyncio.create_task(
             judging_loop.run(
-                HOLDER, run, config, poll_seconds=POLL_SECONDS, sleep=time.sleep, clock=time.clock
+                HOLDER, run, backend_config, poll_seconds=POLL_SECONDS, sleep=time.sleep
             )
         )
 
         await run.started.wait()
         for _ in range(10):
             await asyncio.sleep(0)
-        assert backend.claim.await_count == 1
+        assert len(backend.requests_to("POST", CLAIM_PATH)) == 1
 
         run.release.set()
         with pytest.raises(asyncio.CancelledError):
             await loop
-        assert backend.claim.await_count == 2
+        assert len(backend.requests_to("POST", CLAIM_PATH)) == 2
 
-    async def test_lease_is_renewed_while_judging(self, backend, events):
+    async def test_lease_is_renewed_while_judging(self, backend, backend_config):
         """A run held open for three minutes renews the lease each minute with its claim id."""
-        time = FakeTime(events, polls=1, renew_until=3 * RENEW_INTERVAL_SECONDS)
+        time = FakeTime(backend, backend_config, polls=1, renewals=3)
 
         async def three_minute_run(task, claim_id):
-            await time.renewed_until.wait()
+            await time.renewals_answered.wait()
 
-        backend.claims.append(CLAIM)
+        backend.answer("POST", CLAIM_PATH, claim_answer())
 
-        await judging_loop.judge_next(
-            HOLDER, three_minute_run, config, sleep=time.sleep, clock=time.clock
-        )
+        await judging_loop.judge_next(HOLDER, three_minute_run, backend_config, sleep=time.sleep)
 
-        assert backend.renew.await_args_list == [call("task-1", "claim-1", config)] * 3
-        backend.report.assert_not_called()
+        renewals = backend.requests_to("POST", RENEW_PATH)
+        assert [(sent.body, sent.api_key) for sent in renewals] == [
+            ({"claim_id": CLAIM_ID}, API_KEY)
+        ] * 3
+        assert failure_reports(backend) == []
 
-    async def test_lost_claim_cancels_the_run(self, backend, events, caplog):
+    async def test_lost_claim_cancels_the_run(self, backend, backend_config, caplog):
         """A renewal answered "claim lost" cancels the run, which writes and reports nothing."""
-        backend.claims.append(CLAIM)
-        backend.renew.return_value = False
+        backend.answer("POST", CLAIM_PATH, claim_answer())
+        backend.answer("POST", RENEW_PATH, httpx.Response(409))
         run = BlockedRun()
-        time = FakeTime(events, polls=2, renew_until=RENEW_INTERVAL_SECONDS)
+        time = FakeTime(backend, backend_config, polls=1, renewals=1)
 
         with caplog.at_level(logging.INFO, logger="app.judging_loop"):
-            await run_loop(run, time)
+            await run_loop(run, backend_config, time)
 
         assert run.cancelled
-        backend.report.assert_not_called()
-        assert events == ["claim", "sleep", "claim", "sleep"]
+        assert time.timeline() == [CLAIM_PATH, RENEW_PATH, CLAIM_PATH, POLL]
         # Claimed, lost at renewal, and the run's end.
         assert [r.levelno for r in loop_records(caplog)] == [logging.INFO] * 3
-        assert all("task-1" in r.getMessage() for r in loop_records(caplog))
+        assert all(TASK.taskId in r.getMessage() for r in loop_records(caplog))
 
-    async def test_unreachable_backend_does_not_cancel_the_run(self, backend, events):
-        """A renewal that cannot reach the backend leaves the run going to its write-back."""
-        backend.claims.append(CLAIM)
-        request = httpx.Request("POST", "http://backend.test/api/arbiter/tasks/task-1/renew")
-        two_renewals_failed = asyncio.Event()
+    async def test_lost_claim_stops_the_real_run_before_its_write_back(
+        self, backend, backend_config, stubbed_run
+    ):
+        """A 409 at renewal stops the real run mid-judging: nothing is written back or reported."""
+        held_stage = BlockedRun()
 
-        async def unreachable(*_args):
-            if backend.renew.await_count == 2:
-                two_renewals_failed.set()
-            raise httpx.ConnectError("refused", request=request)
+        async def held_deduplication(*_args):
+            await held_stage()
 
-        backend.renew.side_effect = unreachable
-        write_back = AsyncMock()
-        time = FakeTime(events, polls=2, renew_until=2 * RENEW_INTERVAL_SECONDS)
+        stubbed_run.deduplicate.side_effect = held_deduplication
 
-        async def run_past_two_renewals(task, claim_id):
-            await two_renewals_failed.wait()
-            await write_back(task.taskId, claim_id)
+        async def claim_lost_while_judging() -> httpx.Response:
+            await held_stage.started.wait()
+            return httpx.Response(409)
 
-        await run_loop(run_past_two_renewals, time)
+        backend.answer("POST", CLAIM_PATH, claim_answer())
+        backend.answer("POST", RENEW_PATH, claim_lost_while_judging)
+        time = FakeTime(backend, backend_config, polls=1, renewals=1)
 
-        write_back.assert_awaited_once_with("task-1", "claim-1")
-        backend.report.assert_not_called()
+        await run_loop(stubbed_run.judge, backend_config, time)
+
+        assert held_stage.cancelled
+        assert len(backend.requests_to("POST", RENEW_PATH)) == 1
+        assert backend.requests_to("POST", WRITE_BACK_PATH) == []
+        assert failure_reports(backend) == []
+
+    @pytest.mark.parametrize(
+        "failed_renewal",
+        [
+            pytest.param(lambda: httpx.ConnectError("refused"), id="unreachable"),
+            pytest.param(lambda: httpx.Response(404), id="404"),
+            pytest.param(lambda: httpx.Response(503), id="503"),
+        ],
+    )
+    async def test_failed_renewal_does_not_cancel_the_run(
+        self, backend, backend_config, stubbed_run, failed_renewal
+    ):
+        """A renewal that fails other than with 409 leaves the real run going to its write-back."""
+        time = FakeTime(backend, backend_config, polls=1, renewals=2)
+        deduplicated = stubbed_run.deduplicate.return_value
+
+        async def deduplicate_after_the_renewals(*_args):
+            await time.renewals_answered.wait()
+            return deduplicated
+
+        stubbed_run.deduplicate.side_effect = deduplicate_after_the_renewals
+        backend.answer("POST", CLAIM_PATH, claim_answer())
+        backend.answer("POST", RENEW_PATH, failed_renewal(), failed_renewal())
+
+        await run_loop(stubbed_run.judge, backend_config, time)
+
+        assert len(backend.requests_to("POST", RENEW_PATH)) == 2
+        [write_back] = backend.requests_to("POST", WRITE_BACK_PATH)
+        assert write_back.body["claim_id"] == CLAIM_ID
+        assert failure_reports(backend) == []
+
+
+def model_stage_raises(backend: FakeBackend, run: SimpleNamespace) -> None:
+    run.evaluate.side_effect = RuntimeError("LiteLLM at http://litellm.internal:4000 refused")
+
+
+def selected_files_missing(backend: FakeBackend, run: SimpleNamespace) -> None:
+    archive = repository_zip({"README.md": "no code"})
+    backend.answer("GET", TASK_REPOSITORY_PATH, httpx.Response(200, content=archive))
+
+
+def write_back_refused(backend: FakeBackend, run: SimpleNamespace) -> None:
+    refusals = [httpx.Response(500) for _ in range(WRITE_BACK_ATTEMPTS)]
+    backend.answer("POST", WRITE_BACK_PATH, *refusals)
+
+
+def write_back_unreachable(backend: FakeBackend, run: SimpleNamespace) -> None:
+    errors = [httpx.ConnectError("refused by backend.internal") for _ in range(WRITE_BACK_ATTEMPTS)]
+    backend.answer("POST", WRITE_BACK_PATH, *errors)
 
 
 @pytest.mark.asyncio
@@ -303,113 +455,99 @@ class TestFailures:
         ("fault", "reason"),
         [
             pytest.param(
-                "evaluation",
+                model_stage_raises,
                 "Judging failed (RuntimeError)",
                 id="a-model-stage-raises",
             ),
             pytest.param(
-                "context",
-                "The task's repository could not be downloaded",
+                selected_files_missing,
+                "None of the task's selected files could be read",
                 id="context-not-loaded",
             ),
             pytest.param(
-                "write-back-500",
+                write_back_refused,
                 "Backend answered 500 to the write-back",
                 id="write-back-refused",
             ),
             pytest.param(
-                "write-back-unreachable",
+                write_back_unreachable,
                 "Backend not reached for the write-back (ConnectError)",
                 id="write-back-unreachable",
             ),
         ],
     )
-    async def test_failed_run_is_reported(self, backend, events, stubbed_run, fault, reason):
+    async def test_failed_run_is_reported(
+        self, backend, backend_config, stubbed_run, fault, reason
+    ):
         """A run that ends without verdicts is reported once, with a reason that names no address."""
-        request = httpx.Request("POST", "http://backend.internal:8080/api/insert-findings")
-        faults = {
-            "evaluation": (
-                stubbed_run.evaluate,
-                RuntimeError("LiteLLM at http://litellm.internal:4000 refused"),
-            ),
-            "context": (
-                stubbed_run.fetch_task_data,
-                JudgingFailure("The task's repository could not be downloaded"),
-            ),
-            "write-back-500": (
-                stubbed_run.post,
-                httpx.HTTPStatusError("500", request=request, response=httpx.Response(500)),
-            ),
-            "write-back-unreachable": (
-                stubbed_run.post,
-                httpx.ConnectError("refused by backend.internal", request=request),
-            ),
-        }
-        patched, error = faults[fault]
-        patched.side_effect = error
-        backend.claims.append(CLAIM)
+        fault(backend, stubbed_run)
+        backend.answer("POST", CLAIM_PATH, claim_answer())
+        time = FakeTime(backend, backend_config, polls=1)
 
-        await run_loop(stubbed_run.judge, FakeTime(events, polls=2))
+        await run_loop(stubbed_run.judge, backend_config, time)
 
-        backend.report.assert_awaited_once_with("task-1", "claim-1", reason, config)
+        assert failure_reports(backend) == [reason]
         assert "http" not in reason and "internal" not in reason
-        assert events == ["claim", "sleep", "claim", "sleep"]
+        assert time.timeline()[-3:] == [FAIL_PATH, CLAIM_PATH, POLL]
 
-    async def test_stale_write_is_not_reported(self, backend, events, stubbed_run, caplog):
+    async def test_stale_write_is_not_reported(self, backend, backend_config, stubbed_run, caplog):
         """A write-back refused as stale (409) is logged; the claim is no longer this arbiter's."""
-        stubbed_run.post.side_effect = ClaimLostError("task-1")
-        backend.claims.append(CLAIM)
+        backend.answer("POST", WRITE_BACK_PATH, httpx.Response(409))
+        backend.answer("POST", CLAIM_PATH, claim_answer())
+        time = FakeTime(backend, backend_config, polls=1)
 
         with caplog.at_level(logging.INFO, logger="app.judging_loop"):
-            await run_loop(stubbed_run.judge, FakeTime(events, polls=2))
+            await run_loop(stubbed_run.judge, backend_config, time)
 
-        backend.report.assert_not_called()
-        assert events == ["claim", "sleep", "claim", "sleep"]
+        assert time.timeline() == [*JUDGED_TASK, CLAIM_PATH, POLL]
         # Claimed, and the run's end.
         assert [r.levelno for r in loop_records(caplog)] == [logging.INFO] * 2
-        assert all("task-1" in r.getMessage() for r in loop_records(caplog))
+        assert all(TASK.taskId in r.getMessage() for r in loop_records(caplog))
 
-    async def test_unreported_failure_does_not_stop_the_loop(self, backend, events, stubbed_run):
+    async def test_unreported_failure_does_not_stop_the_loop(
+        self, backend, backend_config, stubbed_run
+    ):
         """A failure report that cannot reach the backend is logged and the loop polls again."""
         stubbed_run.evaluate.side_effect = RuntimeError("model down")
-        request = httpx.Request("POST", "http://backend.test/api/arbiter/tasks/task-1/fail")
-        backend.report.side_effect = httpx.ConnectError("refused", request=request)
-        backend.claims.append(CLAIM)
+        backend.answer("POST", FAIL_PATH, httpx.ConnectError("refused"))
+        backend.answer("POST", CLAIM_PATH, claim_answer())
+        time = FakeTime(backend, backend_config, polls=1)
 
-        await run_loop(stubbed_run.judge, FakeTime(events, polls=2))
+        await run_loop(stubbed_run.judge, backend_config, time)
 
-        backend.report.assert_awaited_once()
-        assert events == ["claim", "sleep", "claim", "sleep"]
+        assert failure_reports(backend) == ["Judging failed (RuntimeError)"]
+        assert time.timeline()[-3:] == [FAIL_PATH, CLAIM_PATH, POLL]
 
 
 @pytest.mark.asyncio
 class TestUnreadableClaim:
-    async def test_unreadable_claim_is_reported(self, backend, events, caplog):
+    async def test_unreadable_claim_is_reported(self, backend, backend_config, caplog):
         """A claim whose task cannot be read is logged with its task and reported at once."""
-        backend.claim.side_effect = [UnreadableClaimError("task-1", "claim-1"), None]
-        judge = AsyncMock()
+        backend.answer("POST", CLAIM_PATH, unreadable_claim_answer())
+        judge = RecordedRun()
+        time = FakeTime(backend, backend_config, polls=1)
 
         with caplog.at_level(logging.INFO, logger="app.judging_loop"):
-            await run_loop(judge, FakeTime(events, polls=2))
+            await run_loop(judge, backend_config, time)
 
-        judge.assert_not_called()
-        backend.report.assert_awaited_once_with(
-            "task-1", "claim-1", UNREADABLE_CLAIM_REASON, config
-        )
+        assert judge.given == []
+        assert failure_reports(backend) == [UNREADABLE_CLAIM_REASON]
         assert [r.levelno for r in loop_records(caplog)] == [logging.INFO]
-        assert "task-1" in loop_records(caplog)[0].getMessage()
+        assert TASK.taskId in loop_records(caplog)[0].getMessage()
+        # The claim is followed by the next one at once, and the empty pass by one poll sleep.
+        assert time.timeline() == [CLAIM_PATH, FAIL_PATH, CLAIM_PATH, POLL]
 
 
 @pytest.mark.asyncio
 class TestShutdown:
-    async def test_shutdown_reports_the_open_claim(self, backend, events):
+    async def test_shutdown_reports_the_open_claim(self, backend, backend_config):
         """Stopping the loop mid-run cancels the run and reports the claim before returning."""
-        backend.claims.append(CLAIM)
+        backend.answer("POST", CLAIM_PATH, claim_answer())
         run = BlockedRun()
-        time = FakeTime(events, polls=99)
+        time = FakeTime(backend, backend_config, polls=99)
         loop = asyncio.create_task(
             judging_loop.run(
-                HOLDER, run, config, poll_seconds=POLL_SECONDS, sleep=time.sleep, clock=time.clock
+                HOLDER, run, backend_config, poll_seconds=POLL_SECONDS, sleep=time.sleep
             )
         )
         await run.started.wait()
@@ -419,4 +557,4 @@ class TestShutdown:
             await loop
 
         assert run.cancelled
-        backend.report.assert_awaited_once_with("task-1", "claim-1", SHUTDOWN_REASON, config)
+        assert failure_reports(backend) == [SHUTDOWN_REASON]

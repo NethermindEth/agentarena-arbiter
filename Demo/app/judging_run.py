@@ -3,37 +3,25 @@ The judging run: given a claimed task, load its code, judge every finding with d
 batch evaluation, and write the verdicts back under the claim.
 """
 
-import asyncio
 import logging
-import os
-import shutil
 from datetime import UTC, datetime
 
 import httpx
 
+from app.backend_api import path_segment
 from app.backend_findings import fetch_findings, post_results
 from app.config import config
 from app.core.deduplication import FindingDeduplication
 from app.core.evaluation import FindingEvaluator
 from app.judging_loop import JudgingFailure
 from app.models.finding_db import FindingDB, Status
-from app.task_utils import download_repository, read_and_concatenate_files, remove_tree
+from app.task_utils import download_repository_content
 from app.types import Task, TaskCache, default_languages
 
 logger = logging.getLogger(__name__)
 
 deduplicator = FindingDeduplication()
 evaluator = FindingEvaluator()
-
-
-def _store_repository(repo_dir: str, task_id: str) -> str:
-    """Copy a downloaded repository into the data directory, replacing an earlier copy."""
-    os.makedirs(config.data_dir, exist_ok=True)
-    repo_storage_path = os.path.join(config.data_dir, f"repo_{task_id}")
-    if os.path.exists(repo_storage_path):
-        shutil.rmtree(repo_storage_path)
-    shutil.copytree(repo_dir, repo_storage_path)
-    return repo_storage_path
 
 
 async def fetch_task_data(task: Task) -> TaskCache:
@@ -50,28 +38,20 @@ async def fetch_task_data(task: Task) -> TaskCache:
     if not selected_files:
         raise JudgingFailure("The task has no selected files")
 
-    repo_dir, temp_dir = await download_repository(
-        f"{config.backend_task_repository_endpoint}/{task_id}", config
+    selected_docs = task.selectedDocs or []
+    repository = await download_repository_content(
+        f"{config.backend_task_repository_endpoint}/{path_segment(task_id)}",
+        config,
+        selected_files,
+        selected_docs,
     )
-    if not repo_dir or not temp_dir:
+    if repository is None:
         raise JudgingFailure("The task's repository could not be downloaded")
 
-    try:
-        # Copying the tree is file I/O, kept off the event loop.
-        repo_storage_path = await asyncio.to_thread(_store_repository, repo_dir, task_id)
-        logger.info(f"Repository for task {task_id} stored at {repo_storage_path}")
-    finally:
-        await asyncio.to_thread(remove_tree, temp_dir)
-
-    concatenated_files = read_and_concatenate_files(repo_storage_path, selected_files)
-    if not concatenated_files:
+    if not repository.selectedFilesContent:
         raise JudgingFailure("None of the task's selected files could be read")
 
-    selected_docs = task.selectedDocs or []
-    concatenated_docs = (
-        read_and_concatenate_files(repo_storage_path, selected_docs) if selected_docs else ""
-    )
-    if not concatenated_docs:
+    if not repository.selectedDocsContent:
         logger.warning(f"No valid docs content found for task {task_id}")
 
     if not task.selectedProfiles:
@@ -82,9 +62,9 @@ async def fetch_task_data(task: Task) -> TaskCache:
         taskId=task_id,
         startTime=datetime.fromtimestamp(float(task.startTime), tz=UTC),
         deadline=datetime.fromtimestamp(float(task.deadline), tz=UTC),
-        selectedFilesContent=concatenated_files,
+        selectedFilesContent=repository.selectedFilesContent,
         languages=task.selectedProfiles or default_languages(),
-        selectedDocsContent=concatenated_docs,
+        selectedDocsContent=repository.selectedDocsContent,
         additionalLinks=task.additionalLinks,
         additionalDocs=task.additionalDocs,
         qaResponses=task.qaResponses,
@@ -136,7 +116,6 @@ async def process_task(task: Task, claim_id: str) -> None:
 
     task_cache = await fetch_task_data(task)
 
-    # Step 1: Identify duplicates
     logger.info(f"Starting deduplication for task_id: {task_id}")
 
     dedup_results = await deduplicator.process_findings(task_id, findings, task_cache)
@@ -148,7 +127,6 @@ async def process_task(task: Task, claim_id: str) -> None:
         f"{dedup_results['summary']['duplicates_found']} duplicates"
     )
 
-    # Step 2: Evaluate findings in batches, keeping duplicates together
     logger.info(f"Starting batch evaluation for task_id: {task_id}")
 
     evaluation_results = await evaluator.evaluate_all_findings(
@@ -162,7 +140,6 @@ async def process_task(task: Task, claim_id: str) -> None:
         f"{evaluation_results['application_results']['failed_count']} unmatched"
     )
 
-    # Step 3: Write every finding with its verdict in one call
     try:
         await post_results(task_id, findings, config, claim_id=claim_id)
     except httpx.HTTPStatusError as error:
