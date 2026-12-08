@@ -31,22 +31,23 @@ The backend decides what is judged and when; the arbiter keeps no schedule of it
   as `Judging failed (RuntimeError)` or `Backend answered 500 to the write-back`; so is a claim
   whose task the arbiter cannot read. A repository archive past `ARCHIVE_MAX_BYTES` is reported as
   `The task's repository archive is too large`; selected files whose declared sizes together pass
-  16 MiB as `The task's selected files are too large`; and an archive that is not a ZIP, or whose
-  selected member is neither stored nor deflated or cannot be opened or inflated (encrypted, a
+  16 MiB as `The task's selected files are too large`; and an archive that is not a ZIP, whose
+  central directory cannot be loaded (an entry, selected or not, whose name is flagged as UTF-8 but
+  is not, or which needs a newer ZIP version), or whose selected member is neither stored nor
+  deflated or cannot be opened or inflated (encrypted, a header offset before the archive's start, a
   corrupt stream, data that ends before its declared compressed size), as `The task's repository
   archive could not be read`. None of these is downloaded again within the run. The selected docs
-  have their own 16 MiB budget: they are read in the order selected while each fits in what is
-  left of it, and a doc that does not fit is left out with a warning rather than failing the run.
-  Only stored and deflated members are read, each inflated no further than the size its entry
-  declares, so those sizes bound what a run decompresses; a member compressed otherwise (bzip2,
-  LZMA, Zstandard) is refused unopened, as `_read_member` in `app/repository_archive.py` explains.
-  An archive whose end records declare a central directory larger than 16 MiB is refused before
-  the directory is loaded, since zipfile holds about 600 bytes of memory per member it lists, and
-  is reported as `The task's repository archive is too large`. The arbiter reads the selected files
-  and docs from the archive in memory and writes none of it to disk. The backend shows the reason
-  to admins, so it names no address. The backend offers the task again after its wait (5 minutes,
-  then 15) and stops after three attempts; a shutdown mid-run is reported the same way and counts
-  as one.
+  have their own 16 MiB budget: they are read in the order selected while each fits in what is left
+  of it, and a doc that does not fit is left out with a warning rather than failing the run. Only
+  stored and deflated members are read, each inflated no further than the size its entry declares,
+  so those sizes bound what a run decompresses; a member compressed otherwise (bzip2, LZMA,
+  Zstandard) is refused unopened, as `_read_member` in `app/repository_archive.py` explains. An
+  archive whose end records declare a central directory larger than 16 MiB is refused before the
+  directory is loaded, since zipfile holds about 600 bytes of memory per member it lists, and is
+  reported as `The task's repository archive is too large`. The arbiter reads the selected files and
+  docs from the archive in memory and writes none of it to disk. The backend shows the reason to
+  admins, so it names no address. The backend offers the task again after its wait (5 minutes, then
+  15) and stops after three attempts; a shutdown mid-run is reported the same way and counts as one.
 - Each claim, lost claim and run's end is logged at INFO with the task id; an empty poll is logged
   at DEBUG.
 

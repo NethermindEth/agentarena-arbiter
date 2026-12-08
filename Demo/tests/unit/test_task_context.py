@@ -93,6 +93,47 @@ def invalid_utf8_name_zip(name: str) -> bytes:
     return archive[:local_name_start] + b"\xff" + archive[local_name_start + 1 :]
 
 
+def invalid_utf8_central_name_zip(name: str) -> bytes:
+    """
+    Return a ZIP whose member `name` is valid and selected, beside an unselected member whose
+    central directory entry sets the UTF-8 name flag (bit 11 of the general purpose flag, at
+    offset 8) over a name whose first byte is 0xFF; its local header is left valid, so only the
+    directory zipfile parses when it opens the archive is wrong.
+    """
+    unselected_name = "repo-main/lib/Helper.sol"
+    archive = zip_of({name: VAULT_SOURCE, unselected_name: VAULT_SOURCE})
+    archive = patch_member_headers(archive, unselected_name, (None, 8), "<H", 0x800)
+    # The local header precedes the entry, so the last copy of the name is the entry's.
+    central_name_start = archive.rfind(unselected_name.encode())
+    return archive[:central_name_start] + b"\xff" + archive[central_name_start + 1 :]
+
+
+def newer_zip_version_entry_zip(name: str) -> bytes:
+    """
+    Return a ZIP whose member `name` is valid and selected, beside an unselected member whose
+    central directory entry declares it needs ZIP version 9.9 (the version needed, at offset 6),
+    above the newest zipfile reads, which zipfile refuses while opening the archive.
+    """
+    unselected_name = "repo-main/lib/Helper.sol"
+    archive = zip_of({name: VAULT_SOURCE, unselected_name: VAULT_SOURCE})
+    return patch_member_headers(archive, unselected_name, (None, 6), "<H", 99)
+
+
+def header_before_archive_start_zip(name: str) -> bytes:
+    """
+    Return a ZIP whose end record declares the central directory 1000 bytes further on than it
+    lies. zipfile takes the difference for data prepended to the archive and moves every header
+    offset back by it, so the selected member `name`, the first, has its local header 1000 bytes
+    before the archive's start and opening it seeks to a negative offset.
+    """
+    archive = bytearray(zip_of({name: VAULT_SOURCE, "repo-main/README.md": VAULT_DOCS}))
+    # The end record is the last 22 bytes; the central directory's offset is at 16 of it.
+    directory_offset_at = len(archive) - 22 + 16
+    directory_offset = struct.unpack_from("<I", archive, directory_offset_at)[0]
+    struct.pack_into("<I", archive, directory_offset_at, directory_offset + 1000)
+    return bytes(archive)
+
+
 @pytest.mark.asyncio
 class TestFetchTaskData:
     """Unit tests for fetch_task_data functionality."""
@@ -320,6 +361,56 @@ class TestFetchTaskData:
         from app import judging_run
 
         serve_archive(invalid_utf8_name_zip("repo-main/contracts/Vault.sol"))
+
+        with pytest.raises(JudgingFailure) as raised:
+            await judging_run.fetch_task_data(sample_task)
+
+        assert raised.value.reason == "The task's repository archive could not be read"
+
+    async def test_unselected_member_with_an_invalid_utf8_central_name_fails_the_run_as_unreadable(
+        self, serve_archive, sample_task
+    ):
+        """
+        An archive with a member, selected or not, whose central directory entry flags its name
+        as UTF-8 over bytes that are not UTF-8 fails the run as an archive that cannot be read,
+        since zipfile refuses it while opening the archive.
+        """
+        from app import judging_run
+
+        serve_archive(invalid_utf8_central_name_zip("repo-main/contracts/Vault.sol"))
+
+        with pytest.raises(JudgingFailure) as raised:
+            await judging_run.fetch_task_data(sample_task)
+
+        assert raised.value.reason == "The task's repository archive could not be read"
+
+    async def test_unselected_member_needing_a_newer_zip_version_fails_the_run_as_unreadable(
+        self, serve_archive, sample_task
+    ):
+        """
+        An archive with a member, selected or not, whose central directory entry needs a newer
+        ZIP version than zipfile reads fails the run as an archive that cannot be read, since
+        zipfile refuses it while opening the archive.
+        """
+        from app import judging_run
+
+        serve_archive(newer_zip_version_entry_zip("repo-main/contracts/Vault.sol"))
+
+        with pytest.raises(JudgingFailure) as raised:
+            await judging_run.fetch_task_data(sample_task)
+
+        assert raised.value.reason == "The task's repository archive could not be read"
+
+    async def test_member_with_a_header_before_the_archive_start_fails_the_run_as_unreadable(
+        self, serve_archive, sample_task
+    ):
+        """
+        A selected member whose local header the end record's offsets put before the archive's
+        start fails the run as an archive that cannot be read.
+        """
+        from app import judging_run
+
+        serve_archive(header_before_archive_start_zip("repo-main/contracts/Vault.sol"))
 
         with pytest.raises(JudgingFailure) as raised:
             await judging_run.fetch_task_data(sample_task)

@@ -10,6 +10,8 @@ import posixpath
 import struct
 import zipfile
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import IO
 
@@ -37,17 +39,37 @@ _ZIP64_END_RECORD_SIGNATURE = b"PK\x06\x06"
 # The compression methods a member is read in; `_read_member` says why only these.
 _READ_COMPRESSION_METHODS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
 
-# What zipfile raises on a stored or deflated member it cannot open or inflate, besides
-# BadZipFile: an encrypted member, a flag for strong encryption or patched data, a local header
-# name flagged as UTF-8 that is not, a corrupt deflate stream, data that ends before its declared
-# compressed size.
-_UNREADABLE_MEMBER_ERRORS = (
+# What zipfile raises besides BadZipFile on archive bytes it cannot parse. Loading the central
+# directory: a name flagged as UTF-8 that is not, an entry needing a newer ZIP version than
+# zipfile reads. Opening or reading a stored or deflated member: an encrypted member, a flag for
+# strong encryption or patched data, a local header name flagged as UTF-8 that is not, a header
+# offset the end record's offsets put before the archive's start (a negative seek), a corrupt
+# deflate stream, data that ends before its declared compressed size.
+_UNREADABLE_ARCHIVE_ERRORS = (
     RuntimeError,
     NotImplementedError,
     UnicodeDecodeError,
+    ValueError,
     zlib.error,
     EOFError,
 )
+
+
+@contextmanager
+def _unreadable_as_bad_zip(member_name: str | None = None) -> Iterator[None]:
+    """
+    Turn what zipfile raises on archive bytes it cannot parse into `zipfile.BadZipFile`, naming
+    the member when there is one. Only zipfile's calls on the archive run inside it, so a defect
+    in this module's own code still surfaces as itself.
+
+    Raises:
+        zipfile.BadZipFile: in place of any of `_UNREADABLE_ARCHIVE_ERRORS`
+    """
+    try:
+        yield
+    except _UNREADABLE_ARCHIVE_ERRORS as error:
+        subject = "Repository archive" if member_name is None else f"Member {member_name!r}"
+        raise zipfile.BadZipFile(f"{subject} could not be read: {error}") from error
 
 
 class RepositoryContent(BaseModel, frozen=True):
@@ -254,13 +276,8 @@ def _read_member(repository: zipfile.ZipFile, member: SelectedMember) -> bytes:
             " are read"
         )
 
-    try:
-        with repository.open(member.info) as member_file:
-            return member_file.read(member.info.file_size)
-    except _UNREADABLE_MEMBER_ERRORS as error:
-        raise zipfile.BadZipFile(
-            f"Member {member.info.filename!r} could not be read: {error}"
-        ) from error
+    with _unreadable_as_bad_zip(member.info.filename), repository.open(member.info) as member_file:
+        return member_file.read(member.info.file_size)
 
 
 def _concatenate_members(repository: zipfile.ZipFile, members: list[SelectedMember]) -> str:
@@ -311,14 +328,19 @@ def read_repository_archive(
     Raises:
         ArchiveTooLargeError: when the archive declares a central directory larger than
             `MAX_CENTRAL_DIRECTORY_BYTES`; nothing is loaded then
-        zipfile.BadZipFile: when the archive is not a ZIP, or a selected member is neither stored
-            nor deflated or cannot be opened or inflated (encrypted, a corrupt or cut-short
-            stream, a wrong CRC)
+        zipfile.BadZipFile: when the archive is not a ZIP or its central directory cannot be
+            loaded (an entry's name flagged as UTF-8 that is not, an entry needing a newer ZIP
+            version), whether or not the entry is selected; or when a selected member is neither
+            stored nor deflated or cannot be opened or inflated (encrypted, a header offset
+            before the archive's start, a corrupt or cut-short stream, a wrong CRC)
         SelectedFilesTooLargeError: when the selected files' declared sizes together pass
             `MAX_SELECTED_CONTENT_BYTES`; nothing is read then
     """
     _check_central_directory_size(archive)
-    with zipfile.ZipFile(archive) as repository:
+    with _unreadable_as_bad_zip():
+        repository = zipfile.ZipFile(archive)
+
+    with repository:
         root = _repository_root(repository.namelist())
         file_members = _find_members(repository, root, selected_files)
         doc_members = _find_members(repository, root, selected_docs)
