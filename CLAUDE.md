@@ -6,12 +6,12 @@ repository.
 ## Project Overview
 
 The AgentArena arbiter is the competition's judge. Agents submit their findings to the AgentArena
-backend, which stores them; at each task's deadline the arbiter groups duplicates with Gemini,
-judges validity and severity with Claude, and writes the verdicts back to the backend. It reads
-tasks and findings from, and writes verdicts and its own per-task metadata through, the
-backend's `/api/arbiter` routes; it has no database of its own, takes no agent traffic and never
-reads the backend's database. The service lives in `Demo/app/`; the repository root holds the
-docs and CI.
+backend, which stores them; the arbiter claims an ended task from the backend's judging queue,
+groups duplicates with Gemini, judges validity and severity with Claude, and writes the verdicts
+back to the backend. It claims tasks, reads findings and writes verdicts through the backend's
+`/api/arbiter` routes and `/api/insert-findings`; it has no database of its own, takes no agent
+traffic and never reads the backend's database. The service lives in `Demo/app/`; the repository
+root holds the docs and CI.
 `Demo/README.md` documents the endpoints, the data model and the configuration; the root
 `README.md` is older and partly describes a design that does not exist.
 
@@ -30,15 +30,18 @@ pre-commit install       # once per clone, from the repository root; runs the sa
 ```
 
 Settings are read when `app.config` is imported and the required ones have no defaults, so the
-tests need the four `BACKEND_*_ENDPOINT` values, `BACKEND_API_KEY`, `LITELLM_SERVER_URL` and
+tests need the three `BACKEND_*_ENDPOINT` values, `BACKEND_API_KEY`, `LITELLM_SERVER_URL` and
 `LITELLM_API_KEY` set; placeholders do, since every outbound call is mocked. See the `tests` job
 in `.github/workflows/ci-tests.yaml`.
 
 ## Architecture
 
-- **`app/main.py`**: the HTTP surface (the backend-key endpoints under `/tasks/{task_id}/...`
-  and `/schedule-task/{task_id}`), the APScheduler job per approved task, and the deadline
-  processing that downloads the repository, runs both LLM stages and posts the verdicts.
+- **`app/main.py`**: the HTTP surface (`GET /tasks/{task_id}/findings` with the backend key) and
+  the lifespan that runs the judging loop.
+- **`app/judging_loop.py`**: the claim, renew, judge and report loop; the protocol is in
+  `Demo/README.md`, Judging Queue.
+- **`app/judging_run.py`**: the run over one claimed task: downloads the repository, runs both
+  LLM stages and posts the verdicts under the claim.
 - **`app/core/deduplication.py`** and **`app/core/deduplication_model.py`**: one structured
   Gemini call groups findings that describe the same bug.
 - **`app/core/evaluation.py`** and **`app/core/evaluation_model.py`**: Claude judges each group or
@@ -46,18 +49,19 @@ in `.github/workflows/ci-tests.yaml`.
 - **`app/core/litellm_client.py`**: both models are reached through the LiteLLM proxy's
   OpenAI-compatible API (`LITELLM_SERVER_URL`), authenticated with `X-LiteLLM-API-Key`; the model
   settings are LiteLLM model keys such as `anthropic/claude-opus-5-5`.
-- **`app/backend_tasks.py`**: reads tasks from the backend's `/api/arbiter/approved-tasks` and
-  `/api/arbiter/tasks/{task_id}`.
-- **`app/backend_metadata.py`**: reads and replaces the arbiter's free-form per-task metadata at
-  `/api/arbiter/tasks/{task_id}/metadata`, which holds the processed-task marker; a task is
-  marked only when its run completes.
+- **`app/backend_judging.py`**: the judging queue's calls under `/api/arbiter/tasks`: claim,
+  renew and fail. The backend decides what is due and owns every attempt, wait and retry.
 - **`app/backend_findings.py`**: reads a task's findings through the backend's
   `GET /api/arbiter/tasks/{task_id}/findings` (filtered by `agent_id`, `since_timestamp`) and
-  posts the judged findings in one request to `BACKEND_FINDINGS_ENDPOINT`. Both LLM stages set
-  verdicts on the in-memory findings only; that post is the run's only write, so a failed run
-  leaves the backend unchanged. `app/backend_api.py` holds the URL, header and client pieces the
-  backend clients share.
-- **`app/task_utils.py`**: downloads and extracts the task repository from the backend.
+  posts the judged findings with the claim id in one request to `BACKEND_FINDINGS_ENDPOINT`; a 409
+  there means the claim no longer holds the task. Both LLM stages set verdicts on the in-memory
+  findings only; that post is the run's only write, so a failed run leaves the backend unchanged.
+  `app/backend_api.py` holds the URL, header and client pieces the backend clients share, and
+  `ClaimLostError`, which a 409 from a renewal or the write-back raises.
+- **`app/backend_repository.py`**: downloads the task repository's ZIP from the backend into
+  memory, under `archive_max_bytes`, retrying a failed download.
+- **`app/repository_archive.py`**: reads the selected files and docs from that ZIP in memory,
+  under the size caps, writing nothing to disk.
 - **`app/config.py`**: pydantic-settings; `BACKEND_API_KEY` is the shared secret in both
   directions.
 

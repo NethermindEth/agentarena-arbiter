@@ -64,14 +64,42 @@ class Settings(BaseSettings):
     backend_task_repository_endpoint: str = Field(
         ..., description="Backend task repository endpoint URL"
     )
-    backend_approved_tasks_endpoint: str = Field(
-        ..., description="Backend approved tasks endpoint URL (/api/arbiter/approved-tasks)"
-    )
     backend_tasks_endpoint: str = Field(
         ...,
-        description="Backend task endpoint base URL (/api/arbiter/tasks); the task id is appended",
+        description=(
+            "Backend task endpoint base URL (/api/arbiter/tasks); the judging queue's routes and"
+            " the task id are appended"
+        ),
     )
-    data_dir: str = "task_data"  # Hardcoded value - helps with gitignore
+    # The backend allows one address 900 claims an hour; an hour's cap keeps a typo from
+    # leaving the arbiter idle for good.
+    claim_poll_seconds: float = Field(
+        60.0,
+        ge=5,
+        le=3600,
+        description="Seconds between asking the backend for a competition to judge",
+    )
+    # Long enough for a large competition, while a hung model call frees the arbiter the same day;
+    # the upper bound keeps a typo, or `inf`, from turning the limit off.
+    judging_timeout_seconds: float = Field(
+        10800.0,
+        gt=0,
+        le=86400,
+        description=(
+            "Seconds a judging run may take before it is cancelled and reported as failed, so the"
+            " backend offers the task again after its wait"
+        ),
+    )
+
+    # The backend's own ARCHIVE_MAX_BYTES default; an archive the backend serves must fit.
+    archive_max_bytes: int = Field(
+        209715200,
+        gt=0,
+        description=(
+            "Largest repository archive, in bytes, the arbiter downloads; keep it at or above the"
+            " backend's ARCHIVE_MAX_BYTES"
+        ),
+    )
 
 
 # Load environment variables
