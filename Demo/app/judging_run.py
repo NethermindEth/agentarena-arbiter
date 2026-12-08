@@ -11,16 +11,13 @@ import httpx
 
 from app.backend_api import path_segment
 from app.backend_findings import fetch_findings, post_results
+from app.backend_repository import download_repository_content
 from app.config import config
 from app.core.deduplication import FindingDeduplication
 from app.core.evaluation import FindingEvaluator
 from app.judging_loop import JudgingFailure
 from app.models.finding_db import FindingDB, Status
-from app.task_utils import (
-    ArchiveTooLargeError,
-    SelectedFilesTooLargeError,
-    download_repository_content,
-)
+from app.repository_archive import ArchiveTooLargeError, SelectedFilesTooLargeError
 from app.types import Task, TaskCache, default_languages
 
 logger = logging.getLogger(__name__)

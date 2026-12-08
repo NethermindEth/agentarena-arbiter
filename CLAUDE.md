@@ -58,8 +58,10 @@ in `.github/workflows/ci-tests.yaml`.
   findings only; that post is the run's only write, so a failed run leaves the backend unchanged.
   `app/backend_api.py` holds the URL, header and client pieces the backend clients share, and
   `ClaimLostError`, which a 409 from a renewal or the write-back raises.
-- **`app/task_utils.py`**: downloads the task repository from the backend and reads the selected
-  files and docs.
+- **`app/backend_repository.py`**: downloads the task repository's ZIP from the backend into
+  memory, under `archive_max_bytes`, retrying a failed download.
+- **`app/repository_archive.py`**: reads the selected files and docs from that ZIP in memory,
+  under the size caps, writing nothing to disk.
 - **`app/config.py`**: pydantic-settings; `BACKEND_API_KEY` is the shared secret in both
   directions.
 

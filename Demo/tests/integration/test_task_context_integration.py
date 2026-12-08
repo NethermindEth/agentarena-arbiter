@@ -1,6 +1,6 @@
 """
-Integration tests for task data functionality.
-Tests real behavior with actual HTTP servers and file system operations.
+Integration test for loading a claimed task's context: `fetch_task_data` downloads a real
+repository ZIP from an HTTP server on a local socket and reads the selected files from it.
 """
 
 import io

@@ -3,6 +3,7 @@ Pytest configuration and shared fixtures.
 """
 
 import asyncio
+import tempfile
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -209,3 +210,14 @@ def run_config(backend_config, monkeypatch) -> Settings:
 
     monkeypatch.setattr(judging_run, "config", backend_config)
     return backend_config
+
+
+@pytest.fixture
+def watched_disk(tmp_path, monkeypatch):
+    """
+    Point temporary files and the working directory at an empty folder, so a test can assert that
+    the code under test wrote nothing to disk.
+    """
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
