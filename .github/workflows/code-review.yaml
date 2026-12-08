@@ -70,9 +70,10 @@ jobs:
         with the backend key, and the lifespan that runs the loop), the claim, renew and report loop
         in `app/judging_loop.py`, the run over one claimed task in `app/judging_run.py`, the backend
         clients in `app/backend_api.py`, `app/backend_judging.py` and `app/backend_findings.py`,
-        archive download and file reads in `app/task_utils.py`, the Gemini and Claude stages in
-        `app/core/`, pydantic-settings in `app/config.py`, pytest in `tests/`. The queue protocol is
-        in `Demo/README.md`, Judging Queue.
+        archive download in `app/backend_repository.py` and its file reads in
+        `app/repository_archive.py`, the Gemini and Claude stages in `app/core/`, pydantic-settings
+        in `app/config.py`, pytest in `tests/`. The queue protocol is in `Demo/README.md`, Judging
+        Queue.
 
         SECURITY CONCERNS (report in `security_concerns`; when there are none, answer exactly "No"):
         - a weakened check of the shared `BACKEND_API_KEY` on `GET /tasks/{task_id}/findings`, a new
