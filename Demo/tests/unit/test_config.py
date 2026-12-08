@@ -54,3 +54,35 @@ def test_judging_timeout_must_be_positive(monkeypatch, seconds):
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("seconds", ["inf", "86401"])
+def test_judging_timeout_is_at_most_a_day(monkeypatch, seconds):
+    """A limit that never comes, or comes after a day, does not load."""
+    monkeypatch.setenv("JUDGING_TIMEOUT_SECONDS", seconds)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_archive_cap_defaults_to_the_backends(monkeypatch):
+    """The arbiter downloads an archive up to the backend's own default cap, 200 MiB."""
+    monkeypatch.delenv("ARCHIVE_MAX_BYTES", raising=False)
+
+    assert Settings(_env_file=None).archive_max_bytes == 200 * 1024 * 1024
+
+
+def test_archive_cap_is_read_from_the_environment(monkeypatch):
+    """ARCHIVE_MAX_BYTES sets the cap."""
+    monkeypatch.setenv("ARCHIVE_MAX_BYTES", "1024")
+
+    assert Settings(_env_file=None).archive_max_bytes == 1024
+
+
+@pytest.mark.parametrize("size", ["0", "-1"])
+def test_archive_cap_must_be_positive(monkeypatch, size):
+    """A cap that refuses every archive does not load."""
+    monkeypatch.setenv("ARCHIVE_MAX_BYTES", size)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

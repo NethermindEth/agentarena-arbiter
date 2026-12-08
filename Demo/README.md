@@ -29,8 +29,17 @@ The backend decides what is judged and when; the arbiter keeps no schedule of it
   backend answers a resend under the same claim as it answered the first.
 - A run that ends without verdicts is reported at `POST /{task_id}/fail` with a short reason, such
   as `Judging failed (RuntimeError)` or `Backend answered 500 to the write-back`; so is a claim
-  whose task the arbiter cannot read. The backend shows the reason to admins, so it names no
-  address. The backend offers the task again after its wait (5 minutes, then 15) and stops after
+  whose task the arbiter cannot read. A repository archive past `ARCHIVE_MAX_BYTES` is reported as
+  `The task's repository archive is too large`; selected files whose declared sizes together pass
+  16 MiB as `The task's selected files are too large`; and an archive that is not a ZIP, or whose
+  selected member cannot be opened or inflated (encrypted, an unsupported compression method, a
+  corrupt stream), as `The task's repository archive could not be read`. None of these is
+  downloaded again within the run. The selected docs have their own 16 MiB budget: they are read
+  in the order selected while each fits in what is left of it, and a doc that does not fit is
+  left out with a warning rather than failing the run. Each member is inflated no further than the
+  size its entry declares, so those sizes bound what a run decompresses. The arbiter reads the
+  selected files and docs from the archive in memory and writes none of it to disk. The backend
+  shows the reason to admins, so it names no address. The backend offers the task again after its wait (5 minutes, then 15) and stops after
   three attempts; a shutdown mid-run is reported the same way and counts as one.
 - Each claim, lost claim and run's end is logged at INFO with the task id; an empty poll is logged
   at DEBUG.
@@ -276,7 +285,8 @@ The application requires the following environment variables:
 - `BACKEND_TASK_REPOSITORY_ENDPOINT`: Endpoint for retrieving task repositories from AgentArena backend
 - `BACKEND_TASKS_ENDPOINT`: The backend's `/api/arbiter/tasks` endpoint, called with `X-API-Key: BACKEND_API_KEY`. The arbiter claims a task at `POST /claim`, renews and reports its claim at `POST /{task_id}/renew` and `POST /{task_id}/fail` (see Judging Queue), and reads a task's findings at `GET /{task_id}/findings` (query filters `agent_id`, `since_timestamp`); the arbiter has no database of its own.
 - `CLAIM_POLL_SECONDS`: Seconds between asking the backend for a competition to judge while nothing is due (default: 60, from 5 to 3600); after a judged task the arbiter claims again at once. The backend allows 900 claims an hour, counted per caller address, so every arbiter behind one address shares that limit: two arbiters polling at the 5-second floor would exceed it.
-- `JUDGING_TIMEOUT_SECONDS`: Seconds a judging run may take before it is cancelled and reported as failed (default: 10800, three hours; must be above 0). The longest run measured on staging took 53 minutes. The backend then offers the task again after its wait, as for any failed run (see Judging Queue).
+- `JUDGING_TIMEOUT_SECONDS`: Seconds a judging run may take before it is cancelled and reported as failed (default: 10800, three hours; above 0 and at most 86400, a day). The longest run measured on staging took 53 minutes. The backend then offers the task again after its wait, as for any failed run (see Judging Queue).
+- `ARCHIVE_MAX_BYTES`: Largest repository archive, in bytes, the arbiter downloads (default: 209715200, 200 MiB, the backend's own `ARCHIVE_MAX_BYTES` default; must be above 0). Keep it at or above the backend's `ARCHIVE_MAX_BYTES`, or a task whose archive the backend serves fails as too large. A download is refused as soon as its `Content-Length`, or the bytes received, pass it.
 
 ## API Endpoints
 

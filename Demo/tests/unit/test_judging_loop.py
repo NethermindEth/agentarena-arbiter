@@ -181,7 +181,7 @@ class BlockedRun:
 
 
 @pytest.fixture
-def stubbed_run(backend, run_config, temp_root, monkeypatch):
+def stubbed_run(backend, run_config, monkeypatch):
     """
     The real judging run on the FakeBackend, which lists two findings, serves the repository and
     takes the write-back; both model stages are stand-ins, and a write-back is resent at once.

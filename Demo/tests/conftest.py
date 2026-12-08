@@ -3,7 +3,6 @@ Pytest configuration and shared fixtures.
 """
 
 import asyncio
-import tempfile
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -210,12 +209,3 @@ def run_config(backend_config, monkeypatch) -> Settings:
 
     monkeypatch.setattr(judging_run, "config", backend_config)
     return backend_config
-
-
-@pytest.fixture
-def temp_root(tmp_path, monkeypatch):
-    """Point every temporary directory the code under test creates at an empty folder."""
-    root = tmp_path / "temp"
-    root.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(root))
-    return root

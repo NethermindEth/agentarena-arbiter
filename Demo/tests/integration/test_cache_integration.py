@@ -19,7 +19,7 @@ class MockHTTPHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/repo/") and self.headers.get("X-API-Key") == API_KEY:
-            # Serve a real ZIP containing selected files so the app can extract and read them
+            # Serve a real ZIP containing the selected file, so the app reads it from the archive
             buffer = io.BytesIO()
             with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
                 # Create a proper repository structure with a root directory
@@ -63,7 +63,7 @@ class TestFetchTaskDataIntegration:
     """Integration tests for fetch_task_data with real HTTP communication and file operations."""
 
     async def test_fetch_task_data_with_real_http_server(
-        self, mock_http_server, backend_config, temp_root, monkeypatch
+        self, mock_http_server, backend_config, monkeypatch
     ):
         """Test fetch_task_data with real HTTP server."""
         from app import judging_run

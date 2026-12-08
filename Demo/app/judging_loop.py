@@ -173,8 +173,8 @@ async def _judge_under_lease(
     finally:
         for racer in racing:
             racer.cancel()
-        # File extraction runs in a worker thread that cancelling does not stop; the run's task
-        # ends at once and the thread finishes on its own.
+        # Reading the repository archive runs in a worker thread that cancelling does not stop;
+        # the run's task ends at once and the thread finishes on its own.
         await asyncio.wait(racing)
 
     if judging in ended:

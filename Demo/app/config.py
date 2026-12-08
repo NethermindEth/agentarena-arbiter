@@ -79,13 +79,25 @@ class Settings(BaseSettings):
         le=3600,
         description="Seconds between asking the backend for a competition to judge",
     )
-    # Long enough for a large competition, while a hung model call frees the arbiter the same day.
+    # Long enough for a large competition, while a hung model call frees the arbiter the same day;
+    # the upper bound keeps a typo, or `inf`, from turning the limit off.
     judging_timeout_seconds: float = Field(
         10800.0,
         gt=0,
+        le=86400,
         description=(
             "Seconds a judging run may take before it is cancelled and reported as failed, so the"
             " backend offers the task again after its wait"
+        ),
+    )
+
+    # The backend's own ARCHIVE_MAX_BYTES default; an archive the backend serves must fit.
+    archive_max_bytes: int = Field(
+        209715200,
+        gt=0,
+        description=(
+            "Largest repository archive, in bytes, the arbiter downloads; keep it at or above the"
+            " backend's ARCHIVE_MAX_BYTES"
         ),
     )
 

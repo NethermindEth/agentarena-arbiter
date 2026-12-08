@@ -4,6 +4,7 @@ batch evaluation, and write the verdicts back under the claim.
 """
 
 import logging
+import zipfile
 from datetime import UTC, datetime
 
 import httpx
@@ -15,7 +16,11 @@ from app.core.deduplication import FindingDeduplication
 from app.core.evaluation import FindingEvaluator
 from app.judging_loop import JudgingFailure
 from app.models.finding_db import FindingDB, Status
-from app.task_utils import download_repository_content
+from app.task_utils import (
+    ArchiveTooLargeError,
+    SelectedFilesTooLargeError,
+    download_repository_content,
+)
 from app.types import Task, TaskCache, default_languages
 
 logger = logging.getLogger(__name__)
@@ -30,8 +35,9 @@ async def fetch_task_data(task: Task) -> TaskCache:
     model stages judge against.
 
     Raises:
-        JudgingFailure: when the task selects no files, its repository cannot be downloaded or
-            none of its selected files can be read
+        JudgingFailure: when the task selects no files, its repository cannot be downloaded, is
+            too large or cannot be read, its selected files are too large, or none of them can
+            be read
     """
     task_id = task.taskId
     selected_files = task.selectedFiles or []
@@ -39,12 +45,23 @@ async def fetch_task_data(task: Task) -> TaskCache:
         raise JudgingFailure("The task has no selected files")
 
     selected_docs = task.selectedDocs or []
-    repository = await download_repository_content(
-        f"{config.backend_task_repository_endpoint}/{path_segment(task_id)}",
-        config,
-        selected_files,
-        selected_docs,
-    )
+    try:
+        repository = await download_repository_content(
+            f"{config.backend_task_repository_endpoint}/{path_segment(task_id)}",
+            config,
+            selected_files,
+            selected_docs,
+        )
+    except ArchiveTooLargeError as error:
+        logger.error(f"Repository archive of task {task_id} refused: {error}")
+        raise JudgingFailure("The task's repository archive is too large") from error
+    except SelectedFilesTooLargeError as error:
+        logger.error(f"Selected files of task {task_id} refused: {error}")
+        raise JudgingFailure("The task's selected files are too large") from error
+    except zipfile.BadZipFile as error:
+        logger.error(f"Repository archive of task {task_id} is not a readable ZIP: {error}")
+        raise JudgingFailure("The task's repository archive could not be read") from error
+
     if repository is None:
         raise JudgingFailure("The task's repository could not be downloaded")
 

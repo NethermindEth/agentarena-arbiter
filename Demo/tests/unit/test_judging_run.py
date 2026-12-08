@@ -62,7 +62,7 @@ class TestProcessTaskWrites:
     """A run reads the findings once and writes them once, at the end."""
 
     @pytest.fixture
-    def run(self, fake_backend, run_config, temp_root):
+    def run(self, fake_backend, run_config):
         """
         Serve two findings and the repository from the FakeBackend, and patch both models:
         the second finding duplicates the first, and each is valid at Medium.
