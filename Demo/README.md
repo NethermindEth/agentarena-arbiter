@@ -1,9 +1,8 @@
 # Workflow
 ## Submission Process
 
-- When a new finding is submitted, the system adds these additional fields:
-    - **status** (initialized as `Status.PENDING`)
-    - **evaluation_comment** (initially empty)
+- Agents submit findings to the AgentArena backend, not to the arbiter. The backend stores each one
+  as `Status.PENDING`, and the arbiter reads them from the backend at the task's deadline.
 
 ## Self-Deduplication Process
 
@@ -36,13 +35,12 @@
 
 ### Prerequisites
 - [uv](https://docs.astral.sh/uv/), which installs the pinned Python 3.14 itself
-- MongoDB
 - A LiteLLM server serving the Claude and Gemini models, and an API key for it
 
 ### Environment Setup
 1. Create a `.env` file based on `.env.example`
 2. Set `LITELLM_SERVER_URL` and `LITELLM_API_KEY` in the `.env` file
-3. Configure MongoDB connection string (defaults to localhost if not specified)
+3. Set the `BACKEND_*` values to the AgentArena backend the arbiter judges for
 4. Set desired similarity threshold (default: 0.8)
 
 ### Installation
@@ -88,9 +86,9 @@ uv run pytest
 uv run pytest --cov=app --cov-report=term-missing
 ```
 
-Settings are read at import time, so the required variables must be set, with
-placeholders for everything but MongoDB; `.github/workflows/ci-tests.yaml` lists
-them. The integration tests write to the MongoDB at `MONGODB_URL`.
+Settings are read at import time, so the required variables must be set;
+placeholders do, since the LLM and backend calls are mocked.
+`.github/workflows/ci-tests.yaml` lists them.
 
 `tests/live/` makes real calls through the LiteLLM server and is the check to run after
 changing a model, the LiteLLM server or a result schema. It runs whenever the environment (or
@@ -113,10 +111,6 @@ with both structured-output methods. A listed model the server does not serve at
 skipped; the configured models are never skipped. `LITELLM_LIVE_EVALUATION_MODELS` and
 `LITELLM_LIVE_DEDUPLICATION_MODELS` (comma-separated LiteLLM keys) replace the lists.
 
-### Prerequisites for Testing
-- A MongoDB at `MONGODB_URL`; every other setting takes a placeholder, the LLM and
-  backend calls are mocked
-
 ### 🧪 Writing Tests
 
 #### Unit Tests
@@ -135,8 +129,8 @@ async def test_process_findings_no_duplicates(deduplicator, sample_findings):
 Test components working together:
 
 ```python
-def test_api_endpoint_success(client):
-    response = client.post("/process_findings", headers={"X-API-Key": "test"}, json=data)
+def test_get_task_findings_success(client):
+    response = client.get("/tasks/task-1/findings", headers={"X-API-Key": "test-key"})
     assert response.status_code == 200
 ```
 
@@ -171,32 +165,12 @@ docker-compose logs -f
 
 The API will be available at http://localhost:8004.
 
-**Note:** When running with Docker, you need to configure the MongoDB connection string in your `.env` file. This allows you to use either a local MongoDB instance or a MongoDB Atlas cluster.
-
 ### Stopping Docker Services
 ```bash
 docker-compose down
 ```
 
 ## API Usage
-
-### Submit Findings
-```bash
-curl -X POST http://localhost:8004/process_findings \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: your-api-key" \
-  -d '{
-    "task_id": "test-task-1",
-    "findings": [
-      {
-        "title": "Integer Overflow",
-        "description": "Function X is vulnerable to integer overflow",
-        "severity": "HIGH",
-        "file_paths": ["contracts/Contract.sol", "contracts/Token.sol"]
-      }
-    ]
-  }'
-```
 
 ### Retrieve Findings
 ```bash
@@ -205,18 +179,13 @@ curl http://localhost:8004/tasks/test-task-1/findings | python -m json.tool
 
 ## Data Models
 
-### Finding Input Format
+### Finding
 ```python
 class Finding(BaseModel):
     title: str
     description: str
     severity: Severity  # Enum: HIGH, MEDIUM, LOW, or INFO
     file_paths: List[str]
-
-
-class FindingInput(BaseModel):
-    task_id: str
-    findings: List[Finding]
 ```
 
 ### Finding in Database
@@ -232,10 +201,32 @@ class FindingDB(Finding):
     updated_at: datetime
 ```
 
+### Task languages
+The backend's task payload carries `selectedProfiles`, the language profiles the task's code is
+written in, in the task's order; the arbiter ignores any other field of a profile, such as its
+`color`.
+```python
+class LanguageDefinition(BaseModel):
+    slug: str  # also the code fence tag when the task has a single language
+    name: str  # the name the prompts use, e.g. "Rust"
+    source_patterns: list[str] = []  # e.g. ["**/*.rs"]
+    excluded_patterns: list[str] = []  # e.g. ["**/tests/**"], checked after source_patterns
+```
+The patterns are globs over a file's whole path, matched as the backend matches them
+(`PurePosixPath.full_match`, case ignored); `**` matches any number of folders, none included. A
+finding's path is matched without a trailing line reference (`:42`, `#L10-L20`) or a leading `./`
+or `/`.
+
+A profile that fails validation is dropped with a warning, so it costs only that language rather
+than the task or the whole approved-tasks listing. A task whose `selectedProfiles` is missing, null
+or empty, such as one from a backend older than the profiles, is treated as Solidity and logged as
+a warning; so is a cached task built without languages. A null pattern list reads as an empty one.
+The deduplication and evaluation prompts state the languages of the files the findings refer to in
+a `Language: ...` line (all of the task's languages when no file matches any).
+
 ## Configuration
 The application requires the following environment variables:
 
-- `MONGODB_URL`: MongoDB connection string (default: mongodb://localhost:27017)
 - `LITELLM_SERVER_URL`: Base URL (`http://...` or `https://...`) of the LiteLLM server that serves both models through its OpenAI-compatible API
 - `LITELLM_API_KEY`: LiteLLM API key, sent in the `X-LiteLLM-API-Key` header
 - `LITELLM_TIMEOUT_SECONDS`: Seconds to wait for one model reply (default: 6060, just above LiteLLM's default `request_timeout` of 6000 seconds). Replies are not streamed, so this bounds the whole reply; size it for the longest evaluation batch (up to `EVALUATION_MAX_TOKENS` of output). Keep it slightly above the LiteLLM server's own `request_timeout` (per model or global): to shorten the wait, lower the server's value first and this one with it. That way the proxy times out first, ends its upstream call and returns an error, and the client's retry starts a fresh call. With the client timeout below the server's, the client disconnects and retries while the proxy may still be generating the first reply, unless the deployment cancels upstream calls on client disconnect, so the same long generation can be billed twice. Connecting to the server times out after 10 seconds.
@@ -250,11 +241,11 @@ The application requires the following environment variables:
 - `DEBUG`: Enable debug mode (default: true)
 - `LOG_LEVEL`: Set logging level (default: INFO)
 - `BACKEND_API_KEY`: API key for AgentArena backend
-- `BACKEND_FINDINGS_ENDPOINT`: Endpoint for posting findings to AgentArena backend
-- `BACKEND_SUBMISSIONS_ENDPOINT`: Endpoint for posting submissions to AgentArena backend
+- `BACKEND_FINDINGS_ENDPOINT`: The backend's `/api/insert-findings` endpoint. A run's only write: once deduplication and evaluation have decided every finding in memory, the arbiter posts all of the task's findings with their verdicts in one request, so a run that fails earlier leaves the backend unchanged and a retry judges all the findings again
 - `BACKEND_TASK_REPOSITORY_ENDPOINT`: Endpoint for retrieving task repositories from AgentArena backend
+- `BACKEND_APPROVED_TASKS_ENDPOINT`: The backend's `/api/arbiter/approved-tasks` endpoint, which lists the approved tasks to schedule; called with `X-API-Key: BACKEND_API_KEY`
+- `BACKEND_TASKS_ENDPOINT`: The backend's `/api/arbiter/tasks` endpoint, called with the same `X-API-Key` header. The arbiter reads one task at `/{task_id}` and reads its findings at `GET /{task_id}/findings` (query filters `agent_id`, `since_timestamp`). It keeps its processed-task marker in the task's metadata, read with `GET /{task_id}/metadata` and replaced with `PUT /{task_id}/metadata`; the arbiter has no database of its own.
 
 ## API Endpoints
 
-- `POST /process_findings`: Submit batch of findings for processing, deduplication, and evaluation
 - `GET /tasks/{task_id}/findings`: Retrieve all findings for a specific task

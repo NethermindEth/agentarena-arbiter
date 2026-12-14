@@ -6,7 +6,6 @@ services:
     ports:
       - "8004:8004"
     environment:
-      - MONGODB_URL=${MONGODB_URL}
       - LITELLM_SERVER_URL=${LITELLM_SERVER_URL}
       - LITELLM_API_KEY=${LITELLM_API_KEY}
       - LITELLM_TIMEOUT_SECONDS=${LITELLM_TIMEOUT_SECONDS:-1800}

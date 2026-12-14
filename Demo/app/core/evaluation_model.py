@@ -8,6 +8,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
 from app.config import config
+from app.core.languages import language_line
 from app.core.litellm_client import create_litellm_chat_model, model_base_name
 from app.core.prompt_utils import build_context_section
 from app.models.finding_db import FindingDB
@@ -162,7 +163,7 @@ async def evaluate_findings_structured(
     Args:
         model_with_structured_output: Model configured with structured output
         findings_batch: List of findings to evaluate
-        task_cache: Task context containing smart contract files and documentation
+        task_cache: Task context containing the project's files and documentation
         related_findings: Whether the findings are related to each other
 
     Returns:
@@ -193,9 +194,12 @@ def _get_related_findings_prompt(findings_batch: list[FindingDB], task_cache: Ta
 
     # Build context section
     context_section = build_context_section(task_cache)
+    languages = language_line(
+        (path for finding in findings_batch for path in finding.file_paths), task_cache.languages
+    )
 
     return f"""
-You are a smart contract security expert tasked with evaluating a batch of RELATED findings that refer to the same underlying vulnerability.
+You are a security expert tasked with evaluating a batch of RELATED findings that refer to the same underlying vulnerability in the project's code.
 
 ## BATCH CONTEXT
 This batch contains multiple findings that are duplicates or variations of the same underlying security issue. They should be evaluated collectively as they represent different reports of the same vulnerability.
@@ -206,7 +210,7 @@ Since these findings are related:
 2. **Collective Analysis**: Use information from all findings to make the most comprehensive assessment
 3. **Cross-Reference**: Look for complementary details across findings to build complete picture
 4. **Consistency**: Apply the same evaluation criteria to all findings in the batch
-5. **Context-Aware**: Use the smart contract context above to validate technical accuracy and assess real-world impact
+5. **Context-Aware**: Use the project context above to validate technical accuracy and assess real-world impact
 
 ## EVALUATION CRITERIA
 
@@ -214,10 +218,10 @@ Since these findings are related:
 - Analyze the core vulnerability described across all findings
 - Determine if this represents a legitimate security issue or false positive
 - Consider the technical accuracy and potential impact of the underlying issue
-- **Use the smart contract context to validate claims and assess if the vulnerability actually exists in the provided code**
+- **Use the project context to validate claims and assess if the vulnerability actually exists in the provided code**
 
 **Severity Assessment:**
-- **High**: High or critical impact on contract functionality, user funds, or security with feasible exploitation
+- **High**: High or critical impact on the project's functionality, user funds, or security with feasible exploitation
 - **Medium**: Moderate impact with some prerequisites or limited scope of exploitation  
 - **Low**: Minor issues with minimal impact
 - **Info**: Informational findings with no impact
@@ -225,14 +229,14 @@ Since these findings are related:
 ## ANALYSIS GUIDELINES
 
 **Technical Assessment:**
-- Evaluate the technical accuracy across all finding descriptions **against the actual smart contract code provided**
-- Assess feasibility and impact of exploitation in this smart contract context
+- Evaluate the technical accuracy across all finding descriptions **against the actual project code provided**
+- Assess feasibility and impact of exploitation in this project's context
 - Consider mathematical correctness, logical soundness, and syntactic accuracy
 - Determine exploitation difficulty and prerequisites
-- **Cross-reference finding claims with the actual contract implementation**
+- **Cross-reference finding claims with the actual code implementation**
 
 **Contextual Assessment:**
-- Consider the smart contract's intended purpose and design **based on the provided context**
+- Consider the project's intended purpose and design **based on the provided context**
 - Assess if the issue contradicts intended functionality, is a false positive, or represents actual vulnerability which is applicable in this context
 - Example: Pause functions disabling withdrawals is typically intentional design, not a bug
 - **Use the documentation and Q&A responses to understand intended behavior**
@@ -253,20 +257,21 @@ the following structure. Do not answer in plain text; the tool call is the only 
 }}
 ```
 
-## SMART CONTRACT CONTEXT
+## PROJECT CONTEXT
 {context_section}
 
 ## FINDINGS TO ANALYZE
+{languages}
 {[finding.dump() for finding in findings_batch]}
 
 ## EVALUATION INSTRUCTIONS
 1. **Identify Core Issue**: Determine the underlying vulnerability these findings share
-2. **Validate Against Context**: Check if the vulnerability actually exists in the provided smart contract code
+2. **Validate Against Context**: Check if the vulnerability actually exists in the provided project code
 3. **Unified Evaluation**: Apply same validity and severity to all findings
 4. **Comprehensive Comments**: Explain the shared vulnerability and why all findings receive the same rating
 5. **Use Exact IDs**: Include evaluation for each finding using its exact ID
 
-Provide one evaluation per finding, but ensure all evaluations are consistent since they refer to the same underlying issue. Base your analysis on the actual smart contract context provided.
+Provide one evaluation per finding, but ensure all evaluations are consistent since they refer to the same underlying issue. Base your analysis on the actual project context provided.
 """
 
 
@@ -275,9 +280,12 @@ def _get_individual_findings_prompt(findings_batch: list[FindingDB], task_cache:
 
     # Build context section
     context_section = build_context_section(task_cache)
+    languages = language_line(
+        (path for finding in findings_batch for path in finding.file_paths), task_cache.languages
+    )
 
     return f"""
-You are a smart contract security expert tasked with evaluating a batch of INDIVIDUAL findings that describe different vulnerabilities within the same protocol or smart contract.
+You are a security expert tasked with evaluating a batch of INDIVIDUAL findings that describe different vulnerabilities within the same project's code.
 
 ## BATCH CONTEXT
 This batch contains unrelated findings that must be evaluated independently. Each finding represents a potentially different type of vulnerability or issue and should be assessed on its own merits.
@@ -288,7 +296,7 @@ Since these findings are unrelated:
 2. **Individual Context**: Consider each finding within its specific context and scope
 3. **Separate Ratings**: Each finding may have different validity and severity ratings
 4. **Focused Analysis**: Analyze each finding's specific claims and evidence
-5. **Context-Aware**: Use the smart contract context above to validate each finding's technical accuracy
+5. **Context-Aware**: Use the project context above to validate each finding's technical accuracy
 
 ## EVALUATION CRITERIA
 
@@ -296,10 +304,10 @@ Since these findings are unrelated:
 - Analyze the core vulnerability described in each finding
 - Determine if this represents a legitimate security issue or false positive
 - Consider the technical accuracy and potential impact of the underlying issue
-- **Use the smart contract context to validate claims and assess if each vulnerability actually exists in the provided code**
+- **Use the project context to validate claims and assess if each vulnerability actually exists in the provided code**
 
 **Severity Assessment:**
-- **High**: High or critical impact on contract functionality, user funds, or security with feasible exploitation
+- **High**: High or critical impact on the project's functionality, user funds, or security with feasible exploitation
 - **Medium**: Moderate impact with some prerequisites or limited scope of exploitation  
 - **Low**: Minor issues with minimal impact
 - **Info**: Informational findings with no impact
@@ -307,14 +315,14 @@ Since these findings are unrelated:
 ## ANALYSIS GUIDELINES
 
 **Technical Assessment:**
-- Evaluate the technical accuracy for each finding description **against the actual smart contract code provided**
-- Assess feasibility and impact of exploitation in the smart contract context
+- Evaluate the technical accuracy for each finding description **against the actual project code provided**
+- Assess feasibility and impact of exploitation in the project's context
 - Consider mathematical correctness, logical soundness, and syntactic accuracy
 - Determine exploitation difficulty and prerequisites
-- **Cross-reference each finding's claims with the actual contract implementation**
+- **Cross-reference each finding's claims with the actual code implementation**
 
 **Contextual Assessment:**
-- Consider the smart contract's intended purpose and design **based on the provided context**
+- Consider the project's intended purpose and design **based on the provided context**
 - Assess if the finding contradicts intended functionality, is a false positive, or represents actual vulnerability which is applicable in this context
 - Example: Pause functions disabling withdrawals is typically intentional design, not a bug
 - **Use the documentation and Q&A responses to understand intended behavior for each specific finding**
@@ -335,19 +343,20 @@ the following structure. Do not answer in plain text; the tool call is the only 
 }}
 ```
 
-## SMART CONTRACT CONTEXT
+## PROJECT CONTEXT
 {context_section}
 
 ## FINDINGS TO ANALYZE
+{languages}
 {[finding.dump() for finding in findings_batch]}
 
 ## EVALUATION INSTRUCTIONS
 1. **Separate Analysis**: Evaluate each finding independently without cross-influence
-2. **Validate Against Context**: Check if each vulnerability actually exists in the provided smart contract code
+2. **Validate Against Context**: Check if each vulnerability actually exists in the provided project code
 3. **Individual Merit**: Base validity and severity solely on each finding's specific claims and the actual code context
 4. **Targeted Comments**: Provide 2-3 sentences explaining the evaluation for each specific finding
 5. **Use Exact IDs**: Include one evaluation per finding using its exact ID
 6. **Varied Results**: It's expected and appropriate for findings to have different validity and severity ratings
 
-Analyze each finding on its individual merits and provide separate, independent evaluations based on the actual smart contract context provided.
+Analyze each finding on its individual merits and provide separate, independent evaluations based on the actual project context provided.
 """
