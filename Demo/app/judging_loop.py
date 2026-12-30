@@ -39,8 +39,8 @@ Sleep = Callable[[float], Coroutine[Any, Any, None]]
 
 class JudgingFailure(Exception):
     """
-    A run that ended without verdicts, for a reason the backend stores on the task and shows
-    to admins: no address, key or stack trace in it.
+    A run that ended without verdicts, for a reason the backend stores on the task and quotes in
+    the email it sends the team after the last attempt: no address, key or stack trace in it.
     """
 
     def __init__(self, reason: str):

@@ -47,9 +47,11 @@ The backend decides what is judged and when; the arbiter keeps no schedule of it
   archive whose end records declare a central directory larger than 16 MiB is refused before the
   directory is loaded, since zipfile holds about 600 bytes of memory per member it lists, and is
   reported as `The task's repository archive is too large`. The arbiter reads the selected files and
-  docs from the archive in memory and writes none of it to disk. The backend shows the reason to
-  admins, so it names no address. The backend offers the task again after its wait (5 minutes, then
-  15) and stops after three attempts; a shutdown mid-run is reported the same way and counts as one.
+  docs from the archive in memory and writes none of it to disk. The backend keeps the last reason
+  on the task, and quotes it in the email it sends the team when the third attempt ends without
+  verdicts; no page shows it, and it names no address. The backend offers the task again after its
+  wait (5 minutes, then 15) and stops after three attempts; a shutdown mid-run is reported the same
+  way and counts as one.
 - Each claim, lost claim and run's end is logged at INFO with the task id; an empty poll is logged
   at DEBUG.
 

@@ -114,8 +114,8 @@ async def report_failure(task_id: str, claim_id: str, reason: str, config: Setti
     """
     End the claim's attempt without verdicts; the backend offers the task again after its wait.
 
-    The backend stores `reason` on the task and shows it to admins, so it names no address, key
-    or stack trace.
+    The backend stores `reason` on the task and quotes it in the email it sends the team after the
+    last attempt, so it names no address, key or stack trace.
 
     Raises:
         httpx.HTTPError: when the request fails or the backend answers with an error status
