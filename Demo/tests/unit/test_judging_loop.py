@@ -13,7 +13,7 @@ import pytest
 from bson import ObjectId
 
 from app import backend_findings, judging_loop, judging_run
-from app.backend_findings import WRITE_BACK_ATTEMPTS
+from app.backend_findings import WRITE_BACK_WAITS_SECONDS
 from app.config import Settings
 from app.judging_loop import RENEW_INTERVAL_SECONDS, SHUTDOWN_REASON, UNREADABLE_CLAIM_REASON
 from app.types import Task
@@ -194,7 +194,9 @@ def stubbed_run(backend, run_config, monkeypatch):
     archive = repository_zip({"src/Cred.sol": "contract Cred {}"})
     backend.answer_every("GET", TASK_REPOSITORY_PATH, httpx.Response(200, content=archive))
     backend.answer_every("POST", WRITE_BACK_PATH, httpx.Response(200, json=len(listing)))
-    monkeypatch.setattr(backend_findings, "WRITE_BACK_RETRY_SECONDS", 0)
+    monkeypatch.setattr(
+        backend_findings, "WRITE_BACK_WAITS_SECONDS", (0,) * len(WRITE_BACK_WAITS_SECONDS)
+    )
     with (
         patch.object(
             judging_run.deduplicator, "process_findings", new_callable=AsyncMock
@@ -440,12 +442,12 @@ def selected_files_missing(backend: FakeBackend, run: SimpleNamespace) -> None:
 
 
 def write_back_refused(backend: FakeBackend, run: SimpleNamespace) -> None:
-    refusals = [httpx.Response(500) for _ in range(WRITE_BACK_ATTEMPTS)]
-    backend.answer("POST", WRITE_BACK_PATH, *refusals)
+    backend.answer_every("POST", WRITE_BACK_PATH, httpx.Response(500))
 
 
 def write_back_unreachable(backend: FakeBackend, run: SimpleNamespace) -> None:
-    errors = [httpx.ConnectError("refused by backend.internal") for _ in range(WRITE_BACK_ATTEMPTS)]
+    attempts = len(WRITE_BACK_WAITS_SECONDS) + 1
+    errors = [httpx.ConnectError("refused by backend.internal") for _ in range(attempts)]
     backend.answer("POST", WRITE_BACK_PATH, *errors)
 
 

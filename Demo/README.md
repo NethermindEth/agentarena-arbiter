@@ -25,8 +25,10 @@ The backend decides what is judged and when; the arbiter keeps no schedule of it
 - The verdicts go back in one write to `BACKEND_FINDINGS_ENDPOINT` with the claim id. The backend
   stores them only while that id holds the task; a 409 means the claim no longer holds it (another
   arbiter took it over, or it left approval), so the run ends without a report. A write that gets
-  no answer or a 5xx is sent again, three times in all, since it may have committed and the
-  backend answers a resend under the same claim as it answered the first.
+  no answer or a 5xx is sent again, since it may have committed and the backend answers a resend
+  under the same claim as it answered the first. The waits between sends grow from 5 seconds to a
+  minute and add up to about nine minutes, so a finished run outlasts a backend restart; the lease
+  is renewed meanwhile, and `JUDGING_TIMEOUT_SECONDS` still bounds the run, resends included.
 - A run that ends without verdicts is reported at `POST /{task_id}/fail` with a short reason, such
   as `Judging failed (RuntimeError)` or `Backend answered 500 to the write-back`; so is a claim
   whose task the arbiter cannot read. A repository archive past `ARCHIVE_MAX_BYTES` is reported as

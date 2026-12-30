@@ -25,8 +25,10 @@ logger = logging.getLogger(__name__)
 WRITE_BACK_TIMEOUT = httpx.Timeout(TIMEOUT_SECONDS, read=45.0)
 # A write-back that timed out or got a 5xx may have committed; the backend answers a resend under
 # the same claim as it answered the first, so resending is safe and keeps a finished run.
-WRITE_BACK_ATTEMPTS = 3
-WRITE_BACK_RETRY_SECONDS = 5.0
+# The wait before each resend: about nine minutes in all, so a run that took an hour of model calls
+# outlasts a backend restart or deploy. The lease may lapse meanwhile; the backend takes the
+# verdicts all the same while no one has claimed the task since.
+WRITE_BACK_WAITS_SECONDS = (5.0, 10.0, 20.0, 40.0, *[60.0] * 8)
 
 
 async def fetch_findings(
@@ -105,7 +107,7 @@ async def post_results(
     This is the run's only write: the backend stores every verdict and closes the task in one
     transaction, and only while `claim_id` is the task's current claim, so a run that fails
     before this call, or whose claim was lost, leaves the backend unchanged. A request that
-    times out or gets a 5xx is sent again, up to `WRITE_BACK_ATTEMPTS` in all.
+    gets no answer or a 5xx is sent again after each of `WRITE_BACK_WAITS_SECONDS`.
 
     Args:
         task_id: Task identifier
@@ -123,16 +125,22 @@ async def post_results(
         "findings": [format_finding(f) for f in findings],
     }
 
-    for attempt in range(1, WRITE_BACK_ATTEMPTS + 1):
+    for wait_seconds in WRITE_BACK_WAITS_SECONDS:
         try:
             await _send_results(payload, config)
             return
         except httpx.HTTPError as error:
-            if attempt == WRITE_BACK_ATTEMPTS or not _worth_resending(error):
+            if not _worth_resending(error):
                 raise
-            logger.warning(f"Write-back of task {task_id} failed, sending it again: {error!r}")
+            logger.warning(
+                f"Write-back of task {task_id} failed, sending it again in {wait_seconds:.0f} s:"
+                f" {error!r}"
+            )
 
-        await asyncio.sleep(WRITE_BACK_RETRY_SECONDS)
+        await asyncio.sleep(wait_seconds)
+
+    # The last attempt; its error ends the run.
+    await _send_results(payload, config)
 
 
 async def _send_results(payload: dict[str, Any], config: Settings) -> None:

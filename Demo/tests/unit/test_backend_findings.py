@@ -3,6 +3,7 @@ Unit tests for the finding reads and the write-back through the backend's arbite
 """
 
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -10,7 +11,7 @@ from bson import ObjectId
 
 from app import backend_findings
 from app.backend_api import ClaimLostError
-from app.backend_findings import fetch_findings, post_results
+from app.backend_findings import WRITE_BACK_WAITS_SECONDS, fetch_findings, post_results
 from app.models.finding_db import FindingDB, Status
 from app.models.finding_input import Severity
 from tests.fake_backend import API_KEY, TASKS_ENDPOINT, SentRequest, listed_finding
@@ -21,7 +22,9 @@ WRITE_BACK_PATH = "/api/insert-findings"
 @pytest.fixture
 def no_resend_wait(monkeypatch):
     """Resend a write-back at once."""
-    monkeypatch.setattr(backend_findings, "WRITE_BACK_RETRY_SECONDS", 0)
+    monkeypatch.setattr(
+        backend_findings, "WRITE_BACK_WAITS_SECONDS", (0,) * len(WRITE_BACK_WAITS_SECONDS)
+    )
 
 
 @pytest.mark.asyncio
@@ -160,15 +163,31 @@ class TestWriteBack:
         bodies = [sent.body for sent in fake_backend.requests_to("POST", WRITE_BACK_PATH)]
         assert bodies == [{"task_id": "task-1", "claim_id": "c-1", "findings": []}] * 2
 
+    async def test_write_back_outlasts_a_backend_restart(
+        self, fake_backend, backend_config, monkeypatch
+    ):
+        """Verdicts land once a backend that refused connections for over five minutes is back."""
+        sleep = AsyncMock()
+        monkeypatch.setattr(backend_findings.asyncio, "sleep", sleep)
+        refusals = [httpx.ConnectError("refused") for _ in WRITE_BACK_WAITS_SECONDS]
+        fake_backend.answer("POST", WRITE_BACK_PATH, *refusals, httpx.Response(200, json=0))
+
+        await post_results("task-1", [], backend_config, claim_id="c-1")
+
+        waits = [call.args[0] for call in sleep.await_args_list]
+        assert waits == list(WRITE_BACK_WAITS_SECONDS)
+        assert sum(waits) > 300
+        assert len(fake_backend.sent) == len(waits) + 1
+
     async def test_write_back_gives_up_after_its_attempts(
         self, fake_backend, backend_config, no_resend_wait
     ):
         """The last attempt's error ends the run."""
-        fake_backend.answer("POST", WRITE_BACK_PATH, *[httpx.Response(500)] * 3)
+        fake_backend.answer_every("POST", WRITE_BACK_PATH, httpx.Response(500))
 
         with pytest.raises(httpx.HTTPStatusError):
             await post_results("task-1", [], backend_config, claim_id="c-1")
-        assert len(fake_backend.sent) == backend_findings.WRITE_BACK_ATTEMPTS
+        assert len(fake_backend.sent) == len(WRITE_BACK_WAITS_SECONDS) + 1
 
     async def test_client_error_is_not_resent(self, fake_backend, backend_config, no_resend_wait):
         """A 4xx other than 409 would get the same answer again."""
