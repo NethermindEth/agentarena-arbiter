@@ -5,7 +5,6 @@ name = "agentarena-arbiter"
 version = "0.0.0"
 requires-python = "==3.14.*"
 dependencies = [
-    "apscheduler==3.11.3",
     "fastapi==0.161.0",
     "uvicorn==0.54.0",
     "pydantic==2.14.1",
@@ -68,9 +67,9 @@ extend-immutable-calls = ["fastapi.Depends"]
 
 [tool.ruff.lint.per-file-ignores]
 # pytest asserts with `assert`, fixtures arrive as arguments named for injection, the
-# credentials tests create are fixture data, tests print diagnostics that pytest shows on
-# failure, and they touch temporary files directly on a loop nothing else runs on.
-"tests/**" = ["S101", "S105", "S106", "ARG", "T201", "ASYNC230", "ASYNC240"]
+# credentials tests create are fixture data, and tests print diagnostics that pytest shows on
+# failure.
+"tests/**" = ["S101", "S105", "S106", "ARG", "T201"]
 
 [tool.pyright]
 include = ["."]

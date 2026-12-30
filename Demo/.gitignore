@@ -39,6 +39,3 @@ env/
 # Logs
 *.log
 logs/
-
-# Data
-*task_data/

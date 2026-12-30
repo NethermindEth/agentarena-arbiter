@@ -64,8 +64,7 @@ RUN multiarch=$(python -c "import sysconfig; print(sysconfig.get_config_var('MUL
     apt-get update && \
     apt-get install -y --only-upgrade --no-install-recommends libbz2-1.0 libffi8 liblzma5 && \
     rm -rf /var/lib/apt/lists/* && \
-    mkdir -p "/rootfs/usr/lib/$multiarch" /rootfs/var/lib/dpkg/status.d /rootfs/etc \
-             /rootfs/app/task_data && \
+    mkdir -p "/rootfs/usr/lib/$multiarch" /rootfs/var/lib/dpkg/status.d /rootfs/etc && \
     for pkg in libbz2-1.0 libffi8 liblzma5; do \
         dpkg -L "$pkg" | grep -E "/lib/$multiarch/[^/]+\.so[^/]*$" | \
             xargs -I{} cp -a {} "/rootfs/usr/lib/$multiarch/" && \
@@ -103,7 +102,7 @@ COPY --from=builder /rootfs/usr /usr
 COPY --from=builder /rootfs/var /var
 COPY --from=builder /rootfs/etc/passwd /rootfs/etc/group /etc/
 
-# Application code, plus task_data (used at runtime for repo downloads)
+# Application code
 COPY --from=builder --chown=10001:10001 /rootfs/app /app
 
 USER 10001:10001

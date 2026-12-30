@@ -22,7 +22,6 @@ jobs:
       BACKEND_API_KEY: test
       BACKEND_FINDINGS_ENDPOINT: http://backend.test/api/insert-findings
       BACKEND_TASK_REPOSITORY_ENDPOINT: http://backend.test/api/task-repository
-      BACKEND_APPROVED_TASKS_ENDPOINT: http://backend.test/api/arbiter/approved-tasks
       BACKEND_TASKS_ENDPOINT: http://backend.test/api/arbiter/tasks
 
     steps:
