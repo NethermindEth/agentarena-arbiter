@@ -12,8 +12,8 @@ back to the backend. It claims tasks, reads findings and writes verdicts through
 `/api/arbiter` routes and `/api/insert-findings`; it has no database of its own, takes no agent
 traffic and never reads the backend's database. The service lives in `Demo/app/`; the repository
 root holds the docs and CI.
-`Demo/README.md` documents the endpoints, the data model and the configuration; the root
-`README.md` is older and partly describes a design that does not exist.
+`Demo/README.md` documents the judging flow, the endpoints, the data model and the configuration; the
+root `README.md` covers CI, branches and releases.
 
 ## Development Commands
 
@@ -62,8 +62,8 @@ in `.github/workflows/ci-tests.yaml`.
   memory, under `archive_max_bytes`, retrying a failed download.
 - **`app/repository_archive.py`**: reads the selected files and docs from that ZIP in memory,
   under the size caps, writing nothing to disk.
-- **`app/config.py`**: pydantic-settings; `BACKEND_API_KEY` is the shared secret in both
-  directions.
+- **`app/config.py`**: pydantic-settings; `BACKEND_API_KEY` authenticates every call to the backend and
+  the one route the arbiter serves.
 
 ## Deployment
 
@@ -74,7 +74,7 @@ repository.
   `build-arbiter-prod / Build and publish Docker image`. A workflow job only blocks merges once it
   is also listed in the branch rulesets in the repository settings; that step is manual.
 - The image builds from `Demo/Dockerfile` through the shared `docker-build-push-jfrog` workflow
-  (v5.1.1) for `linux/amd64`: a uv-built environment on the official Python image, copied onto a
+  (v5.3.0) for `linux/amd64`: a uv-built environment on the official Python image, copied onto a
   distroless runtime with no shell. An image push is gated by a JFrog Xray scan (watch
   `iac-all-repos`): a Critical vulnerability or a malicious package fails the job before the push.
   Pull requests and the build-only `main` run push nothing, so they are not scanned. A waiver is an
@@ -111,7 +111,7 @@ repository.
   code relies on. A `# pyright: ignore[rule]  reason` is only for a third-party package whose types
   are incomplete; a bare `# type: ignore` is never used.
 - Keep files from growing too big: split by separation of concerns, so that what a file holds is
-  meaningful only for it; `Demo/app/main.py` is already the file most in need of this.
+  meaningful only for it.
 - Public functions must have a docstring explaining their purpose. Keep comments to the non-obvious
   "why", describing the final state rather than how it was reached. Punctuate comments with commas,
   semicolons and periods; avoid em dashes.

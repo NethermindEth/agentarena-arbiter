@@ -56,7 +56,6 @@ class Settings(BaseSettings):
         description="Optional deduplication model temperature; ignored for thinking models (gemini-3*, gemini-4*)",
     )
 
-    debug: bool = Field(False, description="Debug mode flag")
     log_level: str = Field("INFO", description="Logging level")
 
     backend_api_key: str = Field(..., description="Backend API key")
