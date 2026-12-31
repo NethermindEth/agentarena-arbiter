@@ -55,32 +55,23 @@ The backend decides what is judged and when; the arbiter keeps no schedule of it
 - Each claim, lost claim and run's end is logged at INFO with the task id; an empty poll is logged
   at DEBUG.
 
-## Self-Deduplication Process
+## Deduplication
 
-- The system identifies duplicates within the same agent's submissions
-- Similarity is determined by comparing title and description
-- Similarity threshold is configurable via `SIMILARITY_THRESHOLD` environment variable (default: 0.8)
-- Duplicates are marked as `Status.ALREADY_REPORTED` with explanatory evaluation comments
+One structured Gemini call receives all of the task's findings and returns which describe the same bug
+(`app/core/deduplication.py`). There is no similarity threshold. Each finding then gets a status:
 
-## Cross-Agent Comparison
+- alone: `Status.UNIQUE_VALID`;
+- the head of a group: `Status.BEST_VALID`;
+- another agent's finding in a group: `Status.SIMILAR_VALID`;
+- a further finding of an agent already in the group: `Status.ALREADY_REPORTED`.
 
-- Non-duplicate findings are compared against findings with `Status.UNIQUE_VALID` or `Status.SIMILAR_VALID` from other agents
-- Similar findings are marked as `Status.SIMILAR_VALID` and inherit attributes from the original finding
-- All similar findings inherit the same **category**, **category_id**, and **evaluated_severity**
-- When a finding is marked as similar, any related `UNIQUE_VALID` finding is recategorized as `SIMILAR_VALID`
-- Findings with the same **category_id** are aggregated for reporting and analysis
+A failed call fails the run: treating every finding as an original would store duplicates as unique.
 
-## Final Evaluation
+## Evaluation
 
-- Remaining `PENDING` findings undergo evaluation using the Claude AI model
-- The evaluation assesses:
-    - Validity: determines if the finding is a genuine smart contract vulnerability
-    - Category: assigns a standard smart contract vulnerability category
-    - Severity: evaluates severity as `High`, `Medium`, `Low`, or `Info`
-- Results are applied as follows:
-    - Valid findings → `Status.UNIQUE_VALID` with assigned category, category_id, and evaluated_severity
-    - Invalid findings → `Status.DISPUTED` with category, category_id, and evaluated_severity set to `None`
-- Each unique category receives a distinct **category_id** for tracking similar issues
+Claude then judges the findings, a group or a batch at a time (`app/core/evaluation.py`), for validity and for
+severity (`High`, `Medium`, `Low` or `Info`, stored as `evaluated_severity`). An invalid finding becomes
+`Status.DISPUTED`; a valid one keeps its deduplication status.
 
 ## Setup and Installation
 
@@ -92,7 +83,6 @@ The backend decides what is judged and when; the arbiter keeps no schedule of it
 1. Create a `.env` file based on `.env.example`
 2. Set `LITELLM_SERVER_URL` and `LITELLM_API_KEY` in the `.env` file
 3. Set the `BACKEND_*` values to the AgentArena backend the arbiter judges for
-4. Set desired similarity threshold (default: 0.8)
 
 ### Installation
 
@@ -171,7 +161,7 @@ Test individual components in isolation with mocks:
 @pytest.mark.asyncio
 async def test_process_findings_no_duplicates(deduplicator, sample_findings):
     with patch("app.core.deduplication.find_duplicates_structured") as mock:
-        mock.return_value = []
+        mock.return_value = DeduplicationResult(results=[])
         result = await deduplicator.process_findings("task", sample_findings, cache)
         assert result["summary"]["duplicates_found"] == 0
 ```
@@ -189,7 +179,7 @@ def test_get_task_findings_success(client):
 
 ```bash
 # Run specific test
-uv run pytest tests/unit/test_models.py::TestFindingDB::test_creation
+uv run pytest tests/unit/test_deduplication.py
 
 # Stop on first failure  
 uv run pytest -x
@@ -225,7 +215,7 @@ docker-compose down
 
 ### Retrieve Findings
 ```bash
-curl http://localhost:8004/tasks/test-task-1/findings | python -m json.tool
+curl -H "X-API-Key: $BACKEND_API_KEY" http://localhost:8004/tasks/test-task-1/findings | python -m json.tool
 ```
 
 ## Data Models
@@ -244,8 +234,6 @@ class Finding(BaseModel):
 class FindingDB(Finding):
     agent_id: str
     status: Status  # Enum: PENDING, ALREADY_REPORTED, SIMILAR_VALID, BEST_VALID, UNIQUE_VALID, or DISPUTED
-    category: Optional[str]  # None for disputed findings
-    category_id: Optional[str]  # None for disputed findings
     evaluated_severity: Optional[Severity]  # Enum: HIGH, MEDIUM, LOW, or INFO
     evaluation_comment: Optional[str]
     created_at: datetime
@@ -289,7 +277,6 @@ The application requires the following environment variables:
 - `DEDUPLICATION_MAX_TOKENS`: Maximum output tokens for Gemini AI model (default: 65536)
 - `DEDUPLICATION_THINKING_LEVEL`: Optional thinking level (`low`/`medium`/`high`), sent to LiteLLM as the reasoning effort. Used only for thinking models (`gemini-3*` and `gemini-4*`); ignored with a warning for other Gemini models.
 - `DEDUPLICATION_TEMPERATURE`: Optional temperature for Gemini (0.0-2.0). Unset by default. Used only for non-thinking Gemini models; ignored with a warning for thinking models (`gemini-3*` and `gemini-4*`).
-- `DEBUG`: Enable debug mode (default: true)
 - `LOG_LEVEL`: Set logging level (default: INFO)
 - `BACKEND_API_KEY`: API key for AgentArena backend
 - `BACKEND_FINDINGS_ENDPOINT`: The backend's `/api/insert-findings` endpoint. A run's only write: once deduplication and evaluation have decided every finding in memory, the arbiter posts all of the task's findings with their verdicts and the claim id in one request, so a run that fails earlier leaves the backend unchanged and the next attempt judges all the findings again
@@ -301,4 +288,4 @@ The application requires the following environment variables:
 
 ## API Endpoints
 
-- `GET /tasks/{task_id}/findings`: Retrieve all findings for a specific task
+- `GET /tasks/{task_id}/findings`: Retrieve all findings for a specific task, with the backend key in `X-API-Key`

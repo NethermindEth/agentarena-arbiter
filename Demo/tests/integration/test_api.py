@@ -6,6 +6,9 @@ Comprehensive testing including success scenarios, error handling, and edge case
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from bson import ObjectId
+
+from app.models.finding_db import FindingDB
 
 
 class TestRootEndpoint:
@@ -22,20 +25,29 @@ class TestTaskFindingsEndpoint:
     """Test /tasks/{task_id}/findings endpoint."""
 
     @patch("app.main.config")
-    def test_get_task_findings_success(self, mock_config, client, sample_findings):
-        """Test successful retrieval of task findings."""
+    def test_get_task_findings_success(self, mock_config, client):
+        """Each finding is answered whole, its ObjectId as a string.
+
+        Real findings, not mocks: an ObjectId has no JSON form of its own.
+        """
         mock_config.backend_api_key = "test-key"
-        client.mock_fetch_findings.return_value = sample_findings
+        finding = FindingDB(
+            id=ObjectId(),
+            agent_id="agent-1",
+            title="Reentrancy",
+            description="The withdraw function calls out before it updates the balance.",
+            severity="High",
+            file_paths=["src/Vault.sol"],
+        )
+        client.mock_fetch_findings.return_value = [finding]
 
         response = client.get("/tasks/test-task-123/findings", headers={"X-API-Key": "test-key"})
 
         assert response.status_code == 200
-        result = response.json()
-
-        assert len(result) == len(sample_findings)
-        assert isinstance(result, list)
-        # Check first finding has expected title
-        assert result[0]["title"] == "Reentrancy vulnerability in withdraw function"
+        (answered,) = response.json()
+        assert answered["id"] == str(finding.id)
+        assert answered["title"] == "Reentrancy"
+        assert answered["status"] == "pending"
 
     @patch("app.main.config")
     def test_get_task_findings_empty(self, mock_config, client):
