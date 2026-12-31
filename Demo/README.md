@@ -161,7 +161,7 @@ Test individual components in isolation with mocks:
 @pytest.mark.asyncio
 async def test_process_findings_no_duplicates(deduplicator, sample_findings):
     with patch("app.core.deduplication.find_duplicates_structured") as mock:
-        mock.return_value = []
+        mock.return_value = DeduplicationResult(results=[])
         result = await deduplicator.process_findings("task", sample_findings, cache)
         assert result["summary"]["duplicates_found"] == 0
 ```

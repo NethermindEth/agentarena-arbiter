@@ -99,7 +99,11 @@ async def get_task_findings(task_id: str, x_api_key: str = Header(..., alias="X-
         findings = await fetch_findings(task_id, config)
         if findings is None:
             raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
-        return [finding.model_dump() for finding in findings]
+        # The id is an ObjectId, which has no JSON form.
+        return [
+            {**finding.model_dump(mode="json", exclude={"id"}), "id": finding.str_id}
+            for finding in findings
+        ]
     except HTTPException:
         raise
     except Exception as e:

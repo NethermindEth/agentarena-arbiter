@@ -99,17 +99,6 @@ def sample_findings() -> list[Mock]:
         finding.status = Status.PENDING
         finding.created_at = base_time
         finding.updated_at = base_time
-        finding.model_dump = lambda: {
-            "_id": finding.str_id,
-            "title": finding.title,
-            "description": finding.description,
-            "severity": finding.severity.value,
-            "file_paths": finding.file_paths,
-            "agent_id": finding.agent_id,
-            "status": finding.status.value,
-            "created_at": finding.created_at.isoformat(),
-            "updated_at": finding.updated_at.isoformat(),
-        }
         return finding
 
     # Create mock findings with different data
